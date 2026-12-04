@@ -113,6 +113,8 @@ def build_app(context: dict | None = None) -> cdk.App:
     # guardrail that withholds a tool reply scored as a prompt attack.
     # A second copy in another region (M5) names its roles apart:
     # -c agentRoleSuffix=-m5 (IAM role names are account-wide).
+    # -c agentInbound=jwt: OAuth tokens from Cognito instead of IAM
+    # signatures, for a client that can't sign (Amazon Quick).
     tags = {"project": "crestline", "layer": "agent", "milestone": "M4"}
     agent = AgentStack(
         app,
@@ -127,6 +129,7 @@ def build_app(context: dict | None = None) -> cdk.App:
         policy_set=app.node.try_get_context("agentPolicySet") or "cedar",
         guardrail=str(app.node.try_get_context("agentGuardrail")).lower() == "true",
         role_suffix=app.node.try_get_context("agentRoleSuffix") or "",
+        inbound=app.node.try_get_context("agentInbound") or "iam",
         tags=tags,
     )
     for key, value in tags.items():

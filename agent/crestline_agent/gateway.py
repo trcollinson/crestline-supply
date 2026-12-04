@@ -10,11 +10,19 @@ policy engine sees that role as the principal.
 Standard library plus botocore's signer, on purpose (M4 step 0 chose it):
 every byte the agent sends is visible here, and a reader can see there is
 no safety logic in it.
+
+A gateway deployed with `-c agentInbound=jwt` checks an OAuth token
+instead (the stack's `Inbound` output says which): `connect` then trades
+the role's Cognito app client ID and secret for a client-credentials token
+and sends it as a bearer token, the way Amazon Quick does. With no role,
+it sends neither, and the gateway turns the call away before Cedar sees it.
 """
 
+import base64
 import json
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import boto3
@@ -56,18 +64,69 @@ def as_role(session: boto3.Session, role: str, suffix: str = "") -> boto3.Sessio
     )
 
 
+def oauth_client(
+    session: boto3.Session, role: str, outputs: dict[str, str] | None = None
+) -> dict[str, str]:
+    """A role's Cognito app client: its token URL, ID, secret, and scope.
+
+    The secret never leaves Cognito until asked for here: it is not in the
+    template or the stack's outputs. These are the four values an OAuth
+    client such as Amazon Quick is configured with.
+    """
+    outputs = outputs or stack_outputs(session)
+    name = ROLES[role].removeprefix("crestline-").title().replace("-", "")
+    client_id = outputs[f"{name}ClientId"]
+    described = session.client("cognito-idp").describe_user_pool_client(
+        UserPoolId=outputs["UserPoolId"], ClientId=client_id
+    )["UserPoolClient"]
+    return {
+        "token_url": outputs["TokenUrl"],
+        "client_id": client_id,
+        "client_secret": described["ClientSecret"],
+        "scope": f"crestline/{role}",
+    }
+
+
+def oauth_token(client: dict[str, str]) -> str:
+    """A client-credentials access token from Cognito (valid for an hour)."""
+    basic = base64.b64encode(
+        f"{client['client_id']}:{client['client_secret']}".encode()
+    ).decode()
+    request = urllib.request.Request(
+        client["token_url"],
+        data=urllib.parse.urlencode(
+            {"grant_type": "client_credentials", "scope": client["scope"]}
+        ).encode(),
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Authorization": f"Basic {basic}",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.loads(response.read().decode())["access_token"]
+
+
 class Gateway:
     """An MCP session with the gateway: `tools()` and `call()`.
 
     Every reply carries `_request_id` (the gateway's `x-amzn-RequestId`, the
     key its traces and the tools' logs share) and `_ms`, the round trip.
+
+    Requests are signed with `session`'s credentials, or, given `token`,
+    carry it as a bearer token instead (an empty token sends no credentials).
     """
 
     def __init__(
-        self, url: str, session: boto3.Session, client_name: str = "crestline-agent"
+        self,
+        url: str,
+        session: boto3.Session | None,
+        client_name: str = "crestline-agent",
+        token: str | None = None,
     ):
         self.url = url
         self.session = session
+        self.token = token
         self.session_id: str | None = None
         self.next_id = 0
         self.rpc(
@@ -97,14 +156,19 @@ class Gateway:
         }
         if self.session_id:
             headers["Mcp-Session-Id"] = self.session_id
-        signed = AWSRequest(method="POST", url=self.url, data=body, headers=headers)
-        SigV4Auth(
-            self.session.get_credentials().get_frozen_credentials(),
-            SERVICE,
-            self.session.region_name,
-        ).add_auth(signed)
+        if self.token is not None:
+            if self.token:
+                headers["Authorization"] = f"Bearer {self.token}"
+        else:
+            signed = AWSRequest(method="POST", url=self.url, data=body, headers=headers)
+            SigV4Auth(
+                self.session.get_credentials().get_frozen_credentials(),
+                SERVICE,
+                self.session.region_name,
+            ).add_auth(signed)
+            headers = dict(signed.headers)
         request = urllib.request.Request(
-            self.url, data=body, headers=dict(signed.headers), method="POST"
+            self.url, data=body, headers=headers, method="POST"
         )
         started = time.perf_counter()
         try:
@@ -167,10 +231,17 @@ def first_reply(stream, request_id: int) -> dict:
 
 
 def connect(role: str | None = None, session: boto3.Session | None = None) -> Gateway:
-    """A gateway session, as `role` if given (else as the laptop's own identity)."""
+    """A gateway session, as `role` if given (else as the laptop's own identity).
+
+    Behind an OAuth front door (`Inbound` output `jwt`) the role is its
+    Cognito app client's token, and with no role the request carries no
+    credentials at all: a laptop's IAM identity means nothing there.
+    """
     session = session or boto3.Session()
     outputs = stack_outputs(session)
+    url = outputs["GatewayUrl"]
+    if outputs.get("Inbound") == "jwt":
+        token = oauth_token(oauth_client(session, role, outputs)) if role else ""
+        return Gateway(url, None, token=token)
     suffix = outputs.get("RoleSuffix", "")
-    return Gateway(
-        outputs["GatewayUrl"], as_role(session, role, suffix) if role else session
-    )
+    return Gateway(url, as_role(session, role, suffix) if role else session)

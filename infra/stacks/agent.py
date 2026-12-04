@@ -22,12 +22,24 @@ allowed only to invoke this gateway. The engine's mode is a deploy-time
 choice, `-c agentPolicyMode=ENFORCE|LOG_ONLY` (ENFORCE unless given), and
 `-c agentScadaForbid=false` leaves the PlantScada forbid out, to show that
 default deny refuses those tools anyway.
+
+`-c agentInbound=jwt` changes the gateway's front door for a client that
+can't sign IAM requests (Amazon Quick speaks OAuth only): a Cognito user
+pool hands out client-credentials tokens, one app client per role, each
+with one scope (`crestline/ops-analyst`, `crestline/maintenance-planner`),
+and a gateway that checks the token instead of a signature replaces the IAM one
+(AgentCore can't switch an existing gateway's authorizer). The caller then
+reaches Cedar as an `AgentCore::OAuthUser`, not an IAM role, so the permits
+come from infra/policies/oauth/, which differ from the IAM ones only in how
+they name the principal. The forbid is the same file for both. Without the
+flag the template is exactly what it was.
 """
 
 from pathlib import Path
 
 import aws_cdk as cdk
 from aws_cdk import aws_bedrockagentcore as agentcore
+from aws_cdk import aws_cognito as cognito
 from aws_cdk import aws_dynamodb as dynamodb
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as lambda_
@@ -45,6 +57,18 @@ POLICY_ENGINE_NAME = "crestline_agent"
 POLICIES_DIR = REPO_ROOT / "infra" / "policies"
 POLICY_MODES = ("ENFORCE", "LOG_ONLY")
 SCADA_FORBID = "forbid_plant_scada"
+# The gateway's front door: IAM signatures (the M4 agent), or OAuth tokens
+# from Cognito (a client like Amazon Quick). The permits name the caller
+# differently for each; infra/policies/oauth/ holds the OAuth versions.
+INBOUND = ("iam", "jwt")
+OAUTH_POLICIES = POLICIES_DIR / "oauth"
+OAUTH_SCOPE_SERVER = "crestline"
+# MCP versions the gateway accepts. Our own client speaks the newest; an
+# OAuth client we don't control may open with an older one.
+MCP_VERSIONS = {
+    "iam": ["2025-11-25"],
+    "jwt": ["2025-03-26", "2025-06-18", "2025-11-25"],
+}
 # The red-team eval's configurations (M4 step 6): `open` swaps the rules for
 # one that permits both roles everything (configuration B, a guardrail
 # alone); the guardrail withholds a tool reply scored as a prompt attack.
@@ -78,8 +102,11 @@ class AgentStack(cdk.Stack):
         policy_set: str = "cedar",
         guardrail: bool = False,
         role_suffix: str = "",
+        inbound: str = "iam",
         **kwargs,
     ) -> None:
+        if inbound not in INBOUND:
+            raise ValueError(f"agentInbound must be one of {INBOUND}")
         if policy_set not in POLICY_SETS:
             raise ValueError(f"policy_set must be one of {POLICY_SETS}")
         if policy_mode not in POLICY_MODES:
@@ -180,17 +207,25 @@ class AgentStack(cdk.Stack):
             )
         )
 
+        oauth = self._oauth() if inbound == "jwt" else None
+        # AgentCore won't change an existing gateway's authorizer type (the
+        # API and the CloudFormation schema both say it may; the service
+        # answers "Authorizer type cannot be updated"). So the OAuth front
+        # door is a second gateway resource with its own name: CloudFormation
+        # creates it, moves the targets and the policies to it, then deletes
+        # the IAM one, and the reverse on the way back.
         gateway = agentcore.CfnGateway(
             self,
-            "Gateway",
-            name=GATEWAY_NAME,
+            "OAuthGateway" if oauth else "Gateway",
+            name=f"{GATEWAY_NAME}-oauth" if oauth else GATEWAY_NAME,
             description="Crestline plant data tools for the M4 agent",
             role_arn=gateway_role.role_arn,
-            authorizer_type="AWS_IAM",
+            authorizer_type="CUSTOM_JWT" if oauth else "AWS_IAM",
+            authorizer_configuration=oauth,
             protocol_type="MCP",
             protocol_configuration=agentcore.CfnGateway.GatewayProtocolConfigurationProperty(
                 mcp=agentcore.CfnGateway.MCPGatewayConfigurationProperty(
-                    supported_versions=["2025-11-25"]
+                    supported_versions=MCP_VERSIONS[inbound]
                 )
             ),
             exception_level="DEBUG",
@@ -204,14 +239,14 @@ class AgentStack(cdk.Stack):
             target: self._target(gateway, target, functions[target], tools)
             for target, tools in TARGETS.items()
         }
+        # The permits for this front door, then the forbid, which is the same
+        # file whoever is calling.
+        permits = OAUTH_POLICIES if oauth else POLICIES_DIR
         rules = (
             [OPEN_POLICY]
             if policy_set == "open"
-            else [
-                path
-                for path in sorted(POLICIES_DIR.glob("*.cedar"))
-                if scada_forbid or path.stem != SCADA_FORBID
-            ]
+            else sorted(permits.glob("permit_*.cedar"))
+            + ([POLICIES_DIR / f"{SCADA_FORBID}.cedar"] if scada_forbid else [])
         )
         self.policies = {
             path.stem: self._policy(engine, gateway, path) for path in rules
@@ -238,10 +273,12 @@ class AgentStack(cdk.Stack):
         # Traces: the per-call record of what the gateway (and from step 4,
         # the policy engine) decided. Spans land in the account's `aws/spans`
         # log group; that needs CloudWatch Transaction Search (M4 step 0).
+        # A delivery source can't be pointed at another gateway, so the
+        # sources are named for the gateway they read (the OAuth one is new).
         traces_source = logs.CfnDeliverySource(
             self,
             "TracesSource",
-            name="crestline-agent-gateway-traces",
+            name=f"{gateway.name}-gateway-traces",
             log_type="TRACES",
             resource_arn=gateway.attr_gateway_arn,
         )
@@ -273,7 +310,7 @@ class AgentStack(cdk.Stack):
         logs_source = logs.CfnDeliverySource(
             self,
             "GatewayLogsSource",
-            name="crestline-agent-gateway-logs",
+            name=f"{gateway.name}-gateway-logs",
             log_type="APPLICATION_LOGS",
             resource_arn=gateway.attr_gateway_arn,
         )
@@ -320,8 +357,86 @@ class AgentStack(cdk.Stack):
         cdk.CfnOutput(self, "GatewayLogGroup", value=gateway_logs.log_group_name)
         if role_suffix:  # the client reads it to know which roles to assume
             cdk.CfnOutput(self, "RoleSuffix", value=role_suffix)
+        if oauth:
+            # The client secrets stay in Cognito (crestline_agent.gateway reads
+            # them when it needs a token); an output would publish them.
+            cdk.CfnOutput(self, "Inbound", value=inbound)
+            cdk.CfnOutput(self, "UserPoolId", value=self.user_pool.user_pool_id)
+            cdk.CfnOutput(self, "TokenUrl", value=self.token_url)
+            for role, client in self.oauth_clients.items():
+                name = role.removeprefix("crestline-").title().replace("-", "")
+                cdk.CfnOutput(self, f"{name}ClientId", value=client.user_pool_client_id)
         for target, fn in functions.items():
             cdk.CfnOutput(self, f"{target}LogGroup", value=fn.log_group.log_group_name)
+
+    def _oauth(self) -> agentcore.CfnGateway.AuthorizerConfigurationProperty:
+        """A Cognito pool that issues client-credentials tokens, one app client
+        per role, and the gateway's check of them.
+
+        A client trades its ID and secret at the token URL for a token whose
+        `scope` claim names its role; the gateway accepts tokens from these
+        two clients only, and Cedar reads the claim as a tag on the principal
+        (`principal.getTag("scope")`).
+        """
+        pool = cognito.UserPool(
+            self,
+            "OAuthPool",
+            user_pool_name="crestline-agent",
+            self_sign_up_enabled=False,
+            removal_policy=cdk.RemovalPolicy.DESTROY,
+        )
+        scopes = {
+            role: cognito.ResourceServerScope(
+                scope_name=role.removeprefix("crestline-"),
+                scope_description=f"Call the Crestline gateway as {role}",
+            )
+            for role in ROLES
+        }
+        server = pool.add_resource_server(
+            "Crestline", identifier=OAUTH_SCOPE_SERVER, scopes=list(scopes.values())
+        )
+        # A Cognito domain prefix must be unique in the region. The first
+        # block of the stack's own ID is fixed once the stack exists and
+        # differs in every account, without naming the account.
+        stack_uuid = cdk.Fn.select(2, cdk.Fn.split("/", self.stack_id))
+        domain = pool.add_domain(
+            "OAuthDomain",
+            cognito_domain=cognito.CognitoDomainOptions(
+                domain_prefix=cdk.Fn.join(
+                    "-",
+                    [
+                        "crestline-agent",
+                        cdk.Fn.select(0, cdk.Fn.split("-", stack_uuid)),
+                    ],
+                )
+            ),
+        )
+        self.user_pool = pool
+        self.token_url = domain.base_url() + "/oauth2/token"
+        self.oauth_clients = {
+            role: pool.add_client(
+                role.removeprefix("crestline-").title().replace("-", "") + "Client",
+                user_pool_client_name=role,
+                generate_secret=True,
+                o_auth=cognito.OAuthSettings(
+                    flows=cognito.OAuthFlows(client_credentials=True),
+                    scopes=[cognito.OAuthScope.resource_server(server, scope)],
+                ),
+                access_token_validity=cdk.Duration.hours(1),
+            )
+            for role, scope in scopes.items()
+        }
+        return agentcore.CfnGateway.AuthorizerConfigurationProperty(
+            custom_jwt_authorizer=agentcore.CfnGateway.CustomJWTAuthorizerConfigurationProperty(
+                discovery_url=(
+                    f"https://cognito-idp.{self.region}.amazonaws.com/"
+                    f"{pool.user_pool_id}/.well-known/openid-configuration"
+                ),
+                allowed_clients=[
+                    c.user_pool_client_id for c in self.oauth_clients.values()
+                ],
+            )
+        )
 
     def _function(self, target: str, handler: str) -> lambda_.Function:
         return lambda_.Function(

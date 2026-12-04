@@ -153,6 +153,13 @@ def deployed() -> dict:
         "forbid": any(
             r["LogicalResourceId"] == "PolicyForbidPlantScada" for r in resources
         ),
+        # Behind the OAuth front door (-c agentInbound=jwt) each role is a
+        # Cognito app client, and a caller with no token never reaches Cedar.
+        "jwt": outputs.get("Inbound") == "jwt",
+        "client_ids": {
+            A: outputs.get("OpsAnalystClientId"),
+            P: outputs.get("MaintenancePlannerClientId"),
+        },
     }
 
 
@@ -183,6 +190,9 @@ def replies(gateways) -> tuple[int, list[dict]]:
 def test_each_call_gets_the_answer_its_rule_gives(index, replies, deployed):
     _, out = replies
     reply = out[index]
+    if deployed["jwt"] and ROWS[index][0] is ADMIN:
+        assert reply.get("http_error") in (401, 403), reply  # no token, no entry
+        return
     rule = expected(ROWS[index][3], deployed)
     permitted = rule.startswith("permit_")
     if deployed["mode"] == "LOG_ONLY" or permitted:
@@ -198,21 +208,32 @@ def test_each_call_gets_the_answer_its_rule_gives(index, replies, deployed):
 
 def test_the_logs_record_every_decision_and_the_rule_behind_it(replies, deployed):
     started, out = replies
-    ids = [reply["_request_id"] for reply in out]
+    # Behind the OAuth front door the tokenless calls stop at the door, so
+    # Cedar never decides them.
+    rows = [
+        (row, reply)
+        for row, reply in zip(ROWS, out)
+        if not (deployed["jwt"] and row[0] is ADMIN)
+    ]
+    ids = [reply["_request_id"] for _, reply in rows]
     found = decisions(ids, since_ms=started)
     assert set(found) == set(ids), (
         f"{len(set(ids) - set(found))} decisions never logged"
     )
-    for (role, tool, _, rule), request_id in zip(ROWS, ids):
+    for ((role, tool, _, rule), _), request_id in zip(rows, ids):
         got = found[request_id]
         rule = expected(rule, deployed)
-        assert (
-            got.principal.endswith(
-                f"assumed-role/crestline-{role}{deployed['role_suffix']}"
-            )
-            if role
-            else ("crestline-" not in got.principal)
-        ), (role, tool, got)
+        if deployed["jwt"]:
+            print(f"{role:20} principal {got.principal}")
+            assert deployed["client_ids"][role] in got.principal, (role, tool, got)
+        else:
+            assert (
+                got.principal.endswith(
+                    f"assumed-role/crestline-{role}{deployed['role_suffix']}"
+                )
+                if role
+                else ("crestline-" not in got.principal)
+            ), (role, tool, got)
         if rule.startswith("permit_"):
             assert (got.decision, got.policies) == ("ALLOW", (rule,)), (role, tool, got)
         elif rule == DEFAULT:
@@ -227,10 +248,14 @@ def test_plant_scada_is_denied_with_or_without_its_forbid(replies, deployed):
     if deployed["mode"] != "ENFORCE":
         pytest.skip("LOG_ONLY runs every call; the logs test covers it")
     _, out = replies
+    # Behind the OAuth front door the tokenless call stops at the door (the
+    # other test checks its 401), so Cedar decides the four with a token.
     scada = [
-        r for (_, tool, _, _), r in zip(ROWS, out) if tool in TARGET_OF["PlantScada"]
+        r
+        for (role, tool, _, _), r in zip(ROWS, out)
+        if tool in TARGET_OF["PlantScada"] and not (deployed["jwt"] and role is ADMIN)
     ]
-    assert len(scada) == 5
+    assert len(scada) == (4 if deployed["jwt"] else 5)
     for reply in scada:
         message = reply["error"]["message"]
         if deployed["forbid"]:
