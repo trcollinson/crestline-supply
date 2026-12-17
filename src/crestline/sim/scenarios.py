@@ -6,10 +6,11 @@ long; it only exposes seams (like `SetupMultiplier`) that scenarios plug
 into. Keeping the two apart is what makes each story toggleable, which is
 how we prove the pipeline found the effect rather than an artifact.
 
-Two are built: `pb02_second_shift_setups` (M1), which is on, and
-`laser_nozzle_degradation` (M5), which is off unless a scenarios file turns it
-on, so the default backfill still reproduces every number published before
-it. The oven drift (M8) and the bad lot (M6) arrive with their milestones.
+Three are built: `pb02_second_shift_setups` (M1), which is on, and
+`laser_nozzle_degradation` (M5) and `bad_material_lot` (M6), which are off
+unless a scenarios file turns them on, so the default backfill still
+reproduces every number published before them. The oven drift arrives with
+M8.
 """
 
 from collections.abc import Callable
@@ -23,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from crestline.rng import make_rng
 
 from .clock import PLANT_TZ
+from .lots import LASER_WORK_CENTER, Lot
 from .records import ScenarioEvent, ScrapCause
 
 # Scales the wall-clock time of a setup chunk by (machine_id, shift, local
@@ -236,6 +238,164 @@ class NozzleWear:
         return events
 
 
+class MaterialDefect(Protocol):
+    """The plant's seam for something wrong with the steel itself.
+
+    The plant hands it every piece at the work centers that cut and form
+    sheet, with the lot the laser cut it from (None past the laser) and the
+    plant's own judgment, and gets the piece's final judgment back.
+    """
+
+    def judge(
+        self,
+        work_center: str,
+        job_num: str,
+        lot: Lot | None,
+        cause: ScrapCause | None,
+        at: datetime,
+    ) -> ScrapCause | None: ...
+    def events(self) -> list[ScenarioEvent]: ...
+
+
+class BadMaterialLot(BaseModel):
+    """Bad steel: one lot of CRS-14 that doesn't lie flat.
+
+    The first lot of `material_id` received on or after `start_day` (day 1 is
+    the window's first day) has flatness problems. A sheet that isn't flat
+    tips up under the laser's head and springs back wrong in the brake, so a
+    share (`scrap_rate`) of the lot's otherwise good pieces is scrapped as
+    `BAD_MATERIAL_FLATNESS` at LASER, and the same share of those that reach
+    BRAKE is scrapped there. The mill's certificate passes: it certifies the
+    heat's chemistry and strength, not how flat a sheet lies.
+
+    The plant doesn't know which lots are bad; it tells the scenario each
+    piece's lot at the laser. Pieces stay in order through a job's
+    operations, so a job's k-th piece at the brake is its k-th good piece off
+    the laser, and a job cut from two lots carries both into the brake. The
+    draws come from their own `bad_lot` stream, only for pieces the plant
+    already judged good.
+    """
+
+    formed_at: ClassVar[str] = "BRAKE"
+
+    enabled: bool = False
+    start_day: int = Field(default=70, ge=1)
+    material_id: str = "CRS-14"
+    scrap_rate: float = Field(default=0.12, ge=0, le=1)
+
+    def flatness(self, seed: int, first_day: date) -> "BadLotFlatness | None":
+        """The scenario's state for one run, or None if it is switched off."""
+        return BadLotFlatness(self, seed, first_day) if self.enabled else None
+
+
+class BadLotFlatness:
+    """One run of the bad lot: which lot it is, and what its pieces became."""
+
+    name = "bad_material_lot"
+
+    def __init__(self, config: BadMaterialLot, seed: int, first_day: date) -> None:
+        self.config = config
+        self.rng = make_rng(seed, stream="bad_lot")
+        self.from_day = first_day + timedelta(days=config.start_day - 1)
+        self.lot: Lot | None = None
+        self._good_lots: dict[str, list[str]] = {}  # job: lot of each good laser piece
+        self._formed: dict[str, int] = {}  # job: pieces it has run at the brake
+        self._jobs: set[str] = set()
+        self._cut: list[datetime] = []  # every piece cut from the lot
+        self._bent: list[tuple[datetime, str]] = []  # (at, job) at the brake
+        self._scrapped = {LASER_WORK_CENTER: 0, self.config.formed_at: 0}
+
+    def _is_bad(self, lot: Lot) -> bool:
+        """The first lot of the material received on or after the start day.
+
+        The laser cuts each material's lots in the order they were received,
+        so the first such lot it cuts is the first received.
+        """
+        if (
+            self.lot is None
+            and lot.material_id == self.config.material_id
+            and _local(lot.received_at) >= self.from_day
+        ):
+            self.lot = lot
+        return lot is self.lot
+
+    def judge(
+        self,
+        work_center: str,
+        job_num: str,
+        lot: Lot | None,
+        cause: ScrapCause | None,
+        at: datetime,
+    ) -> ScrapCause | None:
+        if work_center == LASER_WORK_CENTER:
+            assert lot is not None
+            bad = self._is_bad(lot)
+            if bad:
+                self._jobs.add(job_num)
+                self._cut.append(at)
+        elif work_center == self.config.formed_at:
+            k = self._formed.get(job_num, 0)
+            self._formed[job_num] = k + 1
+            lots = self._good_lots.get(job_num, [])
+            bad = self.lot is not None and k < len(lots) and lots[k] == self.lot.lot_num
+            if bad:
+                self._bent.append((at, job_num))
+        else:
+            return cause
+
+        if bad and cause is None and self.rng.random() < self.config.scrap_rate:
+            cause = ScrapCause.BAD_MATERIAL_FLATNESS
+            self._scrapped[work_center] += 1
+        if work_center == LASER_WORK_CENTER and cause is None:
+            assert lot is not None
+            self._good_lots.setdefault(job_num, []).append(lot.lot_num)
+        return cause
+
+    def events(self) -> list[ScenarioEvent]:
+        """The lot's arrival, its first and last cut, and its last piece formed."""
+        lot = self.lot
+        if lot is None:
+            return []
+        rate = f"{self.config.scrap_rate:.0%}"
+        laser, brake = LASER_WORK_CENTER, self.config.formed_at
+        events = [
+            ScenarioEvent(
+                self.name, "lot_received", None, lot.received_at, _local(lot.received_at),
+                f"{lot.lot_num}: {lot.sheets} sheets of {lot.material_id}, heat "
+                f"{lot.heat_num} from {lot.supplier} ({lot.po_num}); "
+                f"{rate} flatness scrap at {laser} and {brake}",
+            ),
+            ScenarioEvent(
+                self.name, "first_cut", "LSR-01", self._cut[0], _local(self._cut[0]),
+                f"the first piece cut from {lot.lot_num}",
+            ),
+        ]  # fmt: skip
+        if lot.sheets_left == 0:
+            last = self._cut[-1]
+            events.append(
+                ScenarioEvent(
+                    self.name, "last_cut", "LSR-01", last, _local(last),
+                    f"{lot.lot_num} used up: {len(self._cut)} pieces for "
+                    f"{len(self._jobs)} jobs, {self._scrapped[laser]} scrapped "
+                    f"for flatness at {laser}",
+                )
+            )  # fmt: skip
+        if self._bent:
+            last, _ = self._bent[-1]
+            events.append(
+                ScenarioEvent(
+                    self.name, "last_formed", None, last, _local(last),
+                    f"{len(self._bent)} pieces of {lot.lot_num} formed at {brake} "
+                    f"so far, {self._scrapped[brake]} scrapped for flatness",
+                )
+            )  # fmt: skip
+        return events
+
+
+def _local(at: datetime) -> date:
+    return at.astimezone(PLANT_TZ).date()
+
+
 def _week(local_date: date) -> tuple[int, int]:
     year, week, _ = local_date.isocalendar()
     return year, week
@@ -260,6 +420,7 @@ class Scenarios(BaseModel):
     laser_nozzle_degradation: LaserNozzleDegradation = Field(
         default_factory=LaserNozzleDegradation
     )
+    bad_material_lot: BadMaterialLot = Field(default_factory=BadMaterialLot)
 
     def setup_multiplier(self) -> SetupMultiplier:
         """Compose every scenario's effect on setup time into one plant hook."""

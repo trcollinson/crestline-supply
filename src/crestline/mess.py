@@ -39,6 +39,8 @@ ERP_ENTITIES = (
     "JobMaterials",
     "LaborDetails",
     "JobCosts",
+    "MaterialLots",
+    "JobMaterialLots",
 )
 
 
@@ -202,12 +204,37 @@ class MachinesMess(BaseModel):
         return value
 
 
+class ReceivingMess(BaseModel):
+    """The dock's receiving log (M6 step 4)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # How many lots the dock logs with the heat number typed wrong (two
+    # characters swapped, or one digit changed). The ERP's MaterialLots is
+    # keyed in from the same paperwork, so it carries the same mistake; only
+    # the supplier's certificate has the heat right. A count, not a rate: a
+    # plant this size sees one or two a quarter. 0 = every heat typed right.
+    heat_typos: int = Field(default=1, ge=0)
+
+
+class CertificatesMess(BaseModel):
+    """The suppliers' certificates (M6 step 4)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # How many lots' certificates never arrive (not in the box, never
+    # emailed). Never the lot whose heat was typed wrong, so each mess is
+    # seen on its own. 0 = every lot has its certificate.
+    missing: int = Field(default=1, ge=0)
+
+
 # Presets for the levels other than 2, whose values are the field defaults.
 # Level 1 halves every rate; level 3 doubles them, throttles harder (2 per
 # second) and expires tokens in half the time. The formats (string numbers,
 # /Date()/, rounding, the nightly batch, the downtime thresholds and free
 # text, how far a clock wanders, how long an outage lasts) are the same at
-# 1, 2, and 3.
+# 1, 2, and 3. The paperwork's messes are counts: none at 0, one at 1 and 2,
+# two at 3.
 _FORMATS = {
     "numbers_as_strings": True,
     "legacy_date_format_entities": ["LaborDetails"],
@@ -256,6 +283,8 @@ LEVELS: dict[int, dict[str, dict[str, Any]]] = {
             "outage_minutes": (2, 45),
             "malformed_json_rate": 0,
         },
+        "receiving": {"heat_typos": 0},
+        "certificates": {"missing": 0},
     },
     1: {
         "mes": {
@@ -303,6 +332,8 @@ LEVELS: dict[int, dict[str, dict[str, Any]]] = {
             "outages_per_week": 4,
             "malformed_json_rate": 0.002,
         },
+        "receiving": {"heat_typos": 2},
+        "certificates": {"missing": 2},
     },
 }
 
@@ -315,6 +346,8 @@ class MessConfig(BaseModel):
     mes: MesMess = Field(default_factory=MesMess)
     erp: ErpMess = Field(default_factory=ErpMess)
     machines: MachinesMess = Field(default_factory=MachinesMess)
+    receiving: ReceivingMess = Field(default_factory=ReceivingMess)
+    certificates: CertificatesMess = Field(default_factory=CertificatesMess)
 
     @model_validator(mode="before")
     @classmethod

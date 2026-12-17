@@ -19,6 +19,9 @@ ENTITIES: dict[str, tuple[tuple[str, ...], bool]] = {
     "JobMaterials": (("JobNum", "MtlSeq"), True),
     "LaborDetails": (("LaborDtlSeq",), True),
     "JobCosts": (("JobNum",), True),
+    # Material lots (M6): both insert-only, with honest stamps.
+    "MaterialLots": (("LotNum",), True),
+    "JobMaterialLots": (("JobNum", "MtlSeq", "LotNum"), True),
 }
 
 

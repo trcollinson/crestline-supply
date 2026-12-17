@@ -46,3 +46,9 @@ mess_level: 2
 #   outages_per_week: 2           # per gateway; GW01 and EDGE-LASER buffer and replay, GW02 loses, GW03 replays in order; 0 = none
 #   outage_minutes: [2, 45]       # how long an outage lasts, uniform between the two
 #   malformed_json_rate: 0.001    # share of GW01's messages that arrive as truncated JSON; 0 = never
+#
+# receiving:
+#   heat_typos: 1                 # lots the dock logs with the heat number typed wrong (the ERP's MaterialLots is keyed from the same paperwork); 0 = none
+#
+# certificates:
+#   missing: 1                    # lots whose supplier certificate never arrives (never the mistyped lot); 0 = none

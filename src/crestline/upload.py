@@ -4,14 +4,16 @@ This is M1's one-time historical load, which is also how real projects
 start: the files the MES, the ERP export, and the brake gateways produced
 land in the raw bucket exactly as written, under
 
-    source=<erp|mes|machines>/entity=<name>/ingest_date=YYYY-MM-DD/<file>
+    source=<erp|mes|machines|receiving|certificates>/entity=<name>/ingest_date=YYYY-MM-DD/<file>
 
 The entity is the file's own name without its date (`Jobs.jsonl` is `Jobs`,
-`labor_20260703.csv` is `labor`), so each entity becomes one Athena table.
+`labor_20260703.csv` is `labor`), so each entity becomes one Athena table. A
+certificate's is its supplier's folder (M6): the file names are each
+supplier's own (`MTR_T410204.pdf`, `PO071948_certs.pdf`, `SCAN_...pdf`).
 `ingest_date` is the day the extract was taken, the backfill's `--end`, so
 re-running the same backfill writes the same keys.
 
-Only the three system folders are read, by name. The answer key sits next to
+Only the system folders are read, by name. The answer key sits next to
 them in the output folder and is never listed, let alone uploaded. Neither is
 the ERP's SQLite file: Athena can't read it, and the export holds the same rows.
 
@@ -40,9 +42,18 @@ SOURCES = {
     "erp": ("erp/export", "*.jsonl"),
     "mes": ("mes/outbound", "*.csv"),  # labor_ and downtime_
     "machines": ("machines", "*.jsonl"),
+    "receiving": ("receiving", "receiving_*.csv"),  # the dock's log (M6)
+    "certificates": (
+        "certificates/inbound",
+        "*/*.pdf",
+    ),  # as each supplier sent it (M6)
 }
 
-CONTENT_TYPES = {".jsonl": "application/x-ndjson", ".csv": "text/csv"}
+CONTENT_TYPES = {
+    ".jsonl": "application/x-ndjson",
+    ".csv": "text/csv",
+    ".pdf": "application/pdf",
+}
 MAX_KEYS_PER_DELETE = 1000  # S3's limit for one DeleteObjects call
 
 
@@ -60,7 +71,9 @@ def raw_bucket_name(cloudformation=None) -> str:
 
 
 def raw_key(source: str, path: Path, ingest_date: date) -> str:
-    entity = path.stem.split("_", 1)[0]
+    entity = (
+        path.parent.name if source == "certificates" else path.stem.split("_", 1)[0]
+    )
     return (
         f"source={source}/entity={entity}/"
         f"ingest_date={ingest_date.isoformat()}/{path.name}"

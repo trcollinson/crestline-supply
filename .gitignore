@@ -2,6 +2,7 @@
 out/
 out-m5/
 out-m5-seed2/
+out-m6*/
 
 # Python
 .venv/

@@ -44,18 +44,8 @@ PLANT_DAY = date(2026, 7, 28)
 # m5_out, M5's 90-day backfill with the nozzle on, is in conftest.py.
 
 
-@pytest.fixture(scope="module")
-def full(m5_out):
-    """The brief's layer over the whole backfill; tests move its morning."""
-    with pytest.MonkeyPatch.context() as mp:
-        mp.chdir(REPO_ROOT)
-        return facts.connect(m5_out, MORNINGS[-1])
-
-
-def facts_for(con, morning: date) -> pl.DataFrame:
-    with pytest.MonkeyPatch.context() as mp:
-        mp.chdir(REPO_ROOT)
-        return facts.facts(con, morning)
+# m5_facts(morning), the brief's facts over the whole backfill, each morning
+# computed once a run, is in conftest.py too.
 
 
 def facts_over(out: Path, morning: date) -> pl.DataFrame:
@@ -72,7 +62,7 @@ def by_id(frame: pl.DataFrame) -> dict[str, float]:
 
 
 @pytest.mark.parametrize("morning", MORNINGS, ids=str)
-def test_facts_see_only_what_had_arrived(full, m5_out, tmp_path, morning):
+def test_facts_see_only_what_had_arrived(m5_facts, m5_out, tmp_path, morning):
     cut_backfill(m5_out, tmp_path, morning)
     as_it_stood = facts_over(tmp_path, morning)
     assert set(as_it_stood["family"]) == {
@@ -84,11 +74,11 @@ def test_facts_see_only_what_had_arrived(full, m5_out, tmp_path, morning):
     }
     assert as_it_stood["fact_id"].is_unique().all()
     assert as_it_stood["morning"].unique().to_list() == [morning]
-    assert_frame_equal(facts_for(full, morning), as_it_stood)
+    assert_frame_equal(m5_facts(morning), as_it_stood)
 
 
-def test_mondays_brief_is_about_friday(full):
-    found = facts_for(full, date(2026, 8, 24))
+def test_mondays_brief_is_about_friday(m5_facts):
+    found = m5_facts(date(2026, 8, 24))
     assert found["plant_day"].unique().to_list() == [date(2026, 8, 21)]
 
 
@@ -122,7 +112,7 @@ def test_reading_past_the_morning_changes_the_facts(m5_out, tmp_path):
     assert not {key for key in changed if key.startswith("anomaly:")}
 
 
-def test_six_weeks_of_machine_data_is_as_good_as_all_of_it(full, m5_out):
+def test_six_weeks_of_machine_data_is_as_good_as_all_of_it(m5_facts, m5_out):
     """The layer reads the machines from six weeks before the morning
     (as_of.sql's machines_from_utc). On the window's last morning, where
     that cuts the most, the facts are the same as from the whole history."""
@@ -136,7 +126,7 @@ def test_six_weeks_of_machine_data_is_as_good_as_all_of_it(full, m5_out):
                 " where published_at_utc < (select cut_utc from brief_cut)"
             )
         from_the_start = facts.facts(whole)
-    assert_frame_equal(facts_for(full, morning), from_the_start)
+    assert_frame_equal(m5_facts(morning), from_the_start)
 
 
 MACHINE_SOURCES = [
@@ -340,9 +330,9 @@ def test_stops_count_a_deleted_log_row_as_not_logged(
 
 
 @pytest.fixture(scope="module")
-def mid_ramp(full) -> dict[str, float]:
+def mid_ramp(m5_facts) -> dict[str, float]:
     """Thursday Aug 20's facts: the nozzle at its worst, PB-02 as always."""
-    return by_id(facts_for(full, date(2026, 8, 20)))
+    return by_id(m5_facts(date(2026, 8, 20)))
 
 
 def test_margin_finds_pb02_second_shift(mid_ramp):
@@ -355,9 +345,9 @@ def test_margin_finds_pb02_second_shift(mid_ramp):
         assert mid_ramp[f"margin:{other}:setup_vs_standard"] < 1.3
 
 
-def test_scrap_finds_the_nozzle_once_it_wears(full, mid_ramp):
+def test_scrap_finds_the_nozzle_once_it_wears(m5_facts, mid_ramp):
     """The other planted case: the laser's scrap climbs from Wed Aug 12."""
-    before_the_ramp = by_id(facts_for(full, date(2026, 8, 12)))
+    before_the_ramp = by_id(m5_facts(date(2026, 8, 12)))
 
     assert "anomaly:LSR-01:scrap_above_baseline" not in before_the_ramp
     assert mid_ramp["scrap:LSR-01:scrap_pct"] > 8

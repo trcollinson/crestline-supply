@@ -25,15 +25,17 @@ ACTIONS = {
 ROLES = {"crestline-ops-analyst", "crestline-maintenance-planner"}
 
 
-def test_there_are_seven_rules():
+def test_there_are_nine_rules():
     assert [p.stem for p in POLICIES] == [
         "forbid_plant_scada",
+        "permit_holds",  # M6
         "permit_internal_reports",
         "permit_job_margin",
         "permit_job_status",
         "permit_machine_reads",
         "permit_maintenance_requests",
         "permit_scrap_by_day",  # M5
+        "permit_traces",  # M6
     ]
 
 

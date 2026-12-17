@@ -149,6 +149,36 @@ partitioned by (ingest_date string)
 row format serde 'org.openx.data.jsonserde.JsonSerDe'
 location 's3://${raw_bucket}/source=erp/entity=JobMaterials/';
 
+-- Material lots (M6): what the dock received, and which lots each job was cut from.
+drop table if exists raw_erp_material_lots;
+create external table raw_erp_material_lots (
+    Company       string,
+    LotNum        string,
+    PartNum       string,
+    Supplier      string,
+    HeatNum       string,
+    ReceivedAt    string,
+    ReceivedLb    double,
+    PONum         string,
+    LastModified  string
+)
+partitioned by (ingest_date string)
+row format serde 'org.openx.data.jsonserde.JsonSerDe'
+location 's3://${raw_bucket}/source=erp/entity=MaterialLots/';
+
+drop table if exists raw_erp_job_material_lots;
+create external table raw_erp_job_material_lots (
+    Company       string,
+    JobNum        string,
+    MtlSeq        bigint,
+    LotNum        string,
+    IssuedQty     double,
+    LastModified  string
+)
+partitioned by (ingest_date string)
+row format serde 'org.openx.data.jsonserde.JsonSerDe'
+location 's3://${raw_bucket}/source=erp/entity=JobMaterialLots/';
+
 drop table if exists raw_erp_job_costs;
 create external table raw_erp_job_costs (
     Company          string,
@@ -291,6 +321,30 @@ row format delimited fields terminated by '\001'
 location 's3://${raw_bucket}/source=machines/entity=pcline/';
 
 
+
+-- The receiving dock's log (M6): one row per lot as the dock logged it,
+-- local times with no offset. Read as real CSV like the downtime log, every
+-- column as text: a heat number can look like a number (796659) and must
+-- stay text. The suppliers' certificates (source=certificates) are PDFs,
+-- read by the extractor, not by Athena.
+drop table if exists raw_receiving;
+create external table raw_receiving (
+    receipt_id     string,
+    received_at    string,
+    po_num         string,
+    supplier       string,
+    material       string,
+    heat_num       string,
+    lot_num        string,
+    sheets         string,
+    weight_lb      string
+)
+partitioned by (ingest_date string)
+row format serde 'org.apache.hadoop.hive.serde2.OpenCSVSerde'
+with serdeproperties ('separatorChar' = ',', 'quoteChar' = '"', 'escapeChar' = '\0')
+location 's3://${raw_bucket}/source=receiving/entity=receiving/'
+tblproperties ('skip.header.line.count' = '1');
+
 -- Register the partitions (extracts) already in the bucket.
 msck repair table raw_erp_work_centers;
 msck repair table raw_erp_customers;
@@ -301,10 +355,13 @@ msck repair table raw_erp_sales_order_lines;
 msck repair table raw_erp_jobs;
 msck repair table raw_erp_job_operations;
 msck repair table raw_erp_job_materials;
+msck repair table raw_erp_material_lots;
+msck repair table raw_erp_job_material_lots;
 msck repair table raw_erp_job_costs;
 msck repair table raw_erp_labor_details;
 msck repair table raw_mes_labor;
 msck repair table raw_mes_downtime;
+msck repair table raw_receiving;
 msck repair table raw_pb01;
 msck repair table raw_pb02;
 msck repair table raw_lsr01;

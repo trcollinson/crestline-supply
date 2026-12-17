@@ -1,0 +1,80 @@
+# How each sheet material is ordered and certified (M6 step 4).
+#
+# A certificate (a material test report) states the heat's chemistry and its
+# mechanical properties; nothing on it says how flat a sheet lies. `limits`
+# are Crestline's acceptance limits from its purchasing spec, which the
+# certificate check holds every certificate to ([min, max] in percent, ksi,
+# or percent elongation; null = no limit). `typical` is the range a heat is
+# drawn from, inside the limits, so every certificate passes; the bad lot's
+# included. Values are illustrative, not quoted from a published standard.
+
+CRS-14:
+  description: Cold rolled steel sheet, commercial steel
+  grade: CS Type B
+  specification: ASTM A1008
+  gauge: 14
+  thickness_in: 0.0747
+  chemistry:        # element: [decimals, typical low, typical high, limit min, limit max]
+    C:  [3, 0.030, 0.080, null, 0.10]
+    Mn: [2, 0.20, 0.45, null, 0.60]
+    P:  [3, 0.006, 0.015, null, 0.030]
+    S:  [3, 0.004, 0.012, null, 0.035]
+    Si: [3, 0.005, 0.030, null, 0.040]
+    Cu: [2, 0.02, 0.12, null, 0.20]
+  yield_ksi: [1, 30.0, 40.0, 25.0, 50.0]
+  tensile_ksi: [1, 44.0, 52.0, 40.0, 60.0]
+  elongation_pct: [0, 36, 44, 30, null]
+
+CRS-16:
+  description: Cold rolled steel sheet, commercial steel
+  grade: CS Type B
+  specification: ASTM A1008
+  gauge: 16
+  thickness_in: 0.0598
+  chemistry:
+    C:  [3, 0.030, 0.080, null, 0.10]
+    Mn: [2, 0.20, 0.45, null, 0.60]
+    P:  [3, 0.006, 0.015, null, 0.030]
+    S:  [3, 0.004, 0.012, null, 0.035]
+    Si: [3, 0.005, 0.030, null, 0.040]
+    Cu: [2, 0.02, 0.12, null, 0.20]
+  yield_ksi: [1, 30.0, 40.0, 25.0, 50.0]
+  tensile_ksi: [1, 44.0, 52.0, 40.0, 60.0]
+  elongation_pct: [0, 36, 44, 30, null]
+
+SS-304-16:
+  description: Stainless steel sheet, 304, 2B finish
+  grade: "304"
+  specification: ASTM A240
+  gauge: 16
+  thickness_in: 0.0625
+  chemistry:
+    C:  [3, 0.030, 0.060, null, 0.070]
+    Mn: [2, 1.00, 1.60, null, 2.00]
+    P:  [3, 0.020, 0.038, null, 0.045]
+    S:  [3, 0.001, 0.008, null, 0.030]
+    Si: [2, 0.30, 0.55, null, 0.75]
+    Cr: [2, 18.05, 18.40, 17.50, 19.50]
+    Ni: [2, 8.02, 8.30, 8.00, 10.50]
+    N:  [3, 0.040, 0.090, null, 0.100]
+  yield_ksi: [1, 38.0, 46.0, 30.0, null]
+  tensile_ksi: [1, 86.0, 96.0, 75.0, null]
+  elongation_pct: [0, 50, 58, 40, null]
+
+AL-5052-12:
+  description: Aluminum sheet, 5052-H32, mill finish
+  grade: 5052-H32
+  specification: ASTM B209
+  gauge: 12
+  thickness_in: 0.0808
+  chemistry:
+    Si: [2, 0.05, 0.15, null, 0.25]
+    Fe: [2, 0.15, 0.30, null, 0.40]
+    Cu: [2, 0.01, 0.05, null, 0.10]
+    Mn: [2, 0.01, 0.06, null, 0.10]
+    Mg: [2, 2.35, 2.65, 2.20, 2.80]
+    Cr: [2, 0.18, 0.28, 0.15, 0.35]
+    Zn: [2, 0.01, 0.05, null, 0.10]
+  yield_ksi: [1, 27.0, 31.0, 23.0, null]
+  tensile_ksi: [1, 33.0, 36.0, 31.0, 38.0]
+  elongation_pct: [0, 10, 14, 7, null]

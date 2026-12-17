@@ -13,9 +13,11 @@ Column names follow the in-memory records with one exception: interval
 bounds are `started_at` / `ended_at` and a cycle's time is `completed_at`,
 because `end` and `at` are SQL keywords that DuckDB will not accept unquoted.
 
-Two tables from spec §3.6 are not here yet. `truth_material_consumption`
-needs material lots, which arrive with the bad-lot scenario (M6).
-`truth_scrap` gets its own shape once scrap can be found later than it was
+`truth_lots` and `truth_material_consumption` (M6) are the steel: every lot
+as it really was, and which lots each job was cut from. Their timestamps say
+their clock (`received_at_utc`), as every newer table's does.
+
+One table from spec §3.6 is not here yet. `truth_scrap` gets its own shape once scrap can be found later than it was
 made (the oven scenario, M3); until then every scrapped piece is already a
 row in `truth_cycles` with `good = false` and its cause.
 """
@@ -95,6 +97,37 @@ EVENTS_SCHEMA = {
     "detail": pl.String,
 }
 
+LOTS_SCHEMA = {
+    "lot_num": pl.String,
+    "material_id": pl.String,
+    "supplier": pl.String,
+    "heat_num": pl.String,
+    "po_num": pl.String,
+    "ordered_at_utc": UTC_TIMESTAMP,
+    "received_at_utc": UTC_TIMESTAMP,
+    "sheets": pl.Int64,
+    "received_lb": pl.Float64,
+    "sheets_left": pl.Int64,
+}
+
+MATERIAL_CONSUMPTION_SCHEMA = {
+    "lot_num": pl.String,
+    "job_num": pl.String,
+    "pieces": pl.Int64,
+    "piece_lb": pl.Float64,
+    "sheets": pl.Int64,
+    "sheet_lb": pl.Float64,
+    "first_cut_at_utc": UTC_TIMESTAMP,
+    "last_cut_at_utc": UTC_TIMESTAMP,
+}
+
+LOT_ATTRIBUTES = {
+    "ordered_at_utc": "ordered_at",
+    "received_at_utc": "received_at",
+    "first_cut_at_utc": "first_cut_at",
+    "last_cut_at_utc": "last_cut_at",
+}
+
 # Table column -> record attribute, where the two differ (see module docstring).
 RENAMED_ATTRIBUTES = {
     "started_at": "start",
@@ -134,6 +167,11 @@ def build_truth_tables(
         "truth_labor": labor,
         "truth_costs": costs,
     }
+    if result.lots:
+        tables["truth_lots"] = _frame(result.lots, LOTS_SCHEMA, LOT_ATTRIBUTES)
+        tables["truth_material_consumption"] = _frame(
+            result.material_consumption, MATERIAL_CONSUMPTION_SCHEMA, LOT_ATTRIBUTES
+        ).sort("first_cut_at_utc", "lot_num")
     if result.events:
         tables["truth_events"] = _frame(
             result.events, EVENTS_SCHEMA, RENAMED_ATTRIBUTES

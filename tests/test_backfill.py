@@ -2,10 +2,11 @@ import contextlib
 import io
 import re
 import sqlite3
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import duckdb
+import polars as pl
 import pytest
 
 from crestline.cli import main
@@ -43,6 +44,18 @@ def backfill(out: Path, days: int, end: str, *more: str) -> str:
     return stdout.getvalue()
 
 
+def receiving_files(out: Path) -> list[Path]:
+    """The dock's log: one file a day from the first lot received to the window's end.
+
+    The lots in the rack when the window opens were received before it, so
+    the log starts a week or so earlier than the other systems' files.
+    """
+    files = sorted((out / "receiving").glob("receiving_*.csv"))
+    days = [date.fromisoformat(f.stem.removeprefix("receiving_")) for f in files]
+    assert days == [days[0] + timedelta(days=i) for i in range(len(days))]
+    return files
+
+
 @pytest.fixture(scope="module")
 def out(tmp_path_factory) -> Path:
     out = tmp_path_factory.mktemp("out")
@@ -72,6 +85,24 @@ def nozzle_out(tmp_path_factory) -> Path:
     return out
 
 
+# The bad lot from day 1: the first CRS-14 lot received in the window, cut
+# in its second week (M6).
+BAD_LOT_FROM_DAY_1 = """
+bad_material_lot:
+  enabled: true
+  start_day: 1
+"""
+
+
+@pytest.fixture(scope="module")
+def bad_lot_out(tmp_path_factory) -> Path:
+    out = tmp_path_factory.mktemp("bad_lot_out")
+    scenarios = out.parent / "bad_lot_scenarios.yaml"
+    scenarios.write_text(BAD_LOT_FROM_DAY_1)
+    backfill(out, 14, "2026-07-20", "--scenarios", str(scenarios))
+    return out
+
+
 def test_end_is_exclusive():
     first_day, last_day = backfill_window(90, date(2026, 10, 1))
 
@@ -86,17 +117,23 @@ def test_rejects_an_empty_window():
 
 def test_writes_the_answer_key_and_every_system(out):
     assert sorted(p.name for p in (out / "truth").iterdir()) == [
+        "truth_certificates.parquet",
         "truth_costs.parquet",
         "truth_cycles.parquet",
         "truth_jobs.parquet",
         "truth_labor.parquet",
+        "truth_lots.parquet",
         "truth_machine_states.parquet",
+        "truth_material_consumption.parquet",
         "truth_operations.parquet",
     ]
     assert len(list((out / "mes" / "outbound").glob("labor_*.csv"))) == 14
     assert len(list((out / "mes" / "outbound").glob("downtime_*.csv"))) == 14
     assert (out / "erp" / "erp.db").exists()
-    assert len(list((out / "erp" / "export").glob("*.jsonl"))) == 11
+    assert len(list((out / "erp" / "export").glob("*.jsonl"))) == 13
+    receiving = receiving_files(out)
+    assert receiving[0].name < "receiving_20260706.csv"
+    assert receiving[-1].name == "receiving_20260719.csv"
     assert sorted(p.name for p in (out / "machines").iterdir()) == [
         "lsr01.jsonl",
         "pb01.jsonl",
@@ -113,12 +150,13 @@ def test_writes_the_answer_key_and_every_system(out):
     assert last_release <= date(2026, 7, 19)
 
 
-@pytest.mark.parametrize("run", ["out", "nozzle_out"])
+@pytest.mark.parametrize("run", ["out", "nozzle_out", "bad_lot_out"])
 def test_system_outputs_hold_nothing_only_the_answer_key_knows(run, request):
     """M1 step 6's done-when: every fact in these files is one a system could see.
 
-    Also with the nozzle scenario on (M5), whose cause, `NOZZLE_WEAR`, the
-    answer key holds and no system may.
+    Also with the nozzle scenario on (M5) and the bad lot (M6), whose causes,
+    `NOZZLE_WEAR` and `BAD_MATERIAL_FLATNESS`, the answer key holds and no
+    system may.
     """
     out: Path = request.getfixturevalue(run)
     erp_db_rows = []
@@ -136,12 +174,12 @@ def test_system_outputs_hold_nothing_only_the_answer_key_knows(run, request):
         "erp.db": "\n".join(erp_db_rows),
         **{
             str(path.relative_to(out)): path.read_text(encoding="utf-8")
-            for folder in ("mes", "erp", "machines")
+            for folder in ("mes", "erp", "machines", "receiving")
             for path in (out / folder).rglob("*")
             if path.suffix in {".csv", ".jsonl"}
         },
     }
-    assert len(system_text) == 1 + 14 + 14 + 11 + 5
+    assert len(system_text) == 1 + 14 + 14 + 13 + 5 + len(receiving_files(out))
 
     for name, text in system_text.items():
         assert not TRUTH_ONLY_WORDS.search(text), (name, TRUTH_ONLY_WORDS.search(text))
@@ -167,6 +205,20 @@ def test_the_nozzle_run_has_a_story_for_the_leak_check_to_catch(nozzle_out):
 
     assert ("NOZZLE_WEAR",) in causes
     assert events == [("ramp_start",), ("peak",), ("nozzle_changed",)]
+
+
+def test_the_bad_lot_run_has_a_story_for_the_leak_check_to_catch(bad_lot_out):
+    truth = bad_lot_out / "truth"
+    machines = duckdb.sql(
+        f"""select distinct machine_id from '{truth}/truth_cycles.parquet'
+            where scrap_cause = 'BAD_MATERIAL_FLATNESS' order by 1"""
+    ).fetchall()
+    events = duckdb.sql(
+        f"select event from '{truth}/truth_events.parquet' order by at_utc"
+    ).fetchall()
+
+    assert ("LSR-01",) in machines and len(machines) > 1  # the laser and a brake
+    assert events[:2] == [("lot_received",), ("first_cut",)]
 
 
 def test_a_rerun_with_the_nozzle_off_removes_its_events(nozzle_out, tmp_path):
@@ -202,6 +254,11 @@ def test_two_runs_are_byte_identical(out, tmp_path):
     assert files == sorted(
         p.relative_to(tmp_path) for p in tmp_path.rglob("*") if p.is_file()
     )
-    assert len(files) == 6 + 1 + 14 + 14 + 11 + 5
+    certificates = list((out / "certificates" / "inbound").glob("*/*.pdf"))
+    lots = pl.read_parquet(out / "truth" / "truth_lots.parquet").height
+    assert len(certificates) == lots - 1  # one never arrived (certificates.missing)
+    assert len(files) == (
+        9 + 1 + 14 + 14 + 13 + 5 + len(receiving_files(out)) + len(certificates)
+    )
     for file in files:
         assert (out / file).read_bytes() == (tmp_path / file).read_bytes(), file

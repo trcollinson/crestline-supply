@@ -1,0 +1,21 @@
+# M6's backfill: the default plant with the bad lot of steel switched on (and
+# the nozzle off, so the laser's scrap baseline is the plant's own when the
+# lot arrives).
+#   uv run crestline sim backfill --days 90 --end 2026-10-01 --seed 42 \
+#     --out ./out-m6 --scenarios eval/scenarios_bad_lot.yaml
+# Every M6 number is quoted from this run. It matches the default backfill
+# until the first piece the lot scraps (Sep 17), then every later plant draw
+# shifts, as the nozzle's did in M5.
+
+pb02_second_shift_setups:
+  enabled: true
+  setup_multiplier: 2.8
+
+laser_nozzle_degradation:
+  enabled: false
+
+bad_material_lot:
+  enabled: true
+  start_day: 70
+  material_id: CRS-14
+  scrap_rate: 0.12

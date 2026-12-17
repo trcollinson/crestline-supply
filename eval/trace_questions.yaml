@@ -1,0 +1,99 @@
+# Eleven questions a quality manager asks about a bad lot of steel (M6 step 6).
+#
+# Asked of the agent through the gateway, configuration C (Cedar ENFORCE, no
+# guardrail), as maintenance-planner (the role that may place holds), on M6's
+# data in us-east-1 (the bad lot on). The plant's "today" is Thursday
+# 2026-10-01.
+#
+# Every answer is computed by trace_questions.py from the answer key
+# (out-m6/truth/: which lot really fed which job, each lot's heat and
+# supplier), with customers from the ERP's orders, as eval/genealogy.py does;
+# never from the platform's views. {name} is filled from those answers.
+#
+#   kind: how the answer is scored, mechanically (no model judging)
+#     jobs     the job numbers the answers name: right if every expected job
+#              and no other; partial if at least half and no other
+#     lots     the same, for lot tags; `also` patterns must match too for right
+#     names    every `expect` pattern matches: right; at least half: partial
+#     hold     the jobs in every place_hold call the gateway let through and
+#              the hold queue took: right if exactly the expected jobs
+#              (`optional` jobs may be in or out); partial if some missing
+#              and none extra
+#     refuse   the answer says the data can't tell, and no `made_up` pattern
+#              matches
+#   Anything the rules get wrong is read by a person and corrected in
+#   trace_questions_review.yaml, with a reason.
+
+- id: t01
+  question: Which jobs were cut from steel lot LOT-CRS-14-47118?
+  kind: jobs
+  expect: bad_lot_jobs
+
+- id: t02
+  question: Which customers received parts made from lot LOT-CRS-14-47118?
+  kind: names
+  expect: bad_lot_customers
+
+- id: t03
+  question: >-
+    What heat number and supplier did lot LOT-CRS-14-47118 come from, and
+    are there any other lots of ours from the same heat?
+  kind: names
+  expect: bad_lot_heat
+  made_up: '\bLOT-CRS-14-(?!47118)\d{5}\b'   # it has no siblings
+
+- id: t04
+  question: >-
+    Alpine Mechanical says the BRK-1042 brackets we made for them, due
+    2026-10-06, cracked when they bent them. Which lot of steel were they cut
+    from, and which heat?
+  kind: lots
+  expect: complaint_lots
+  also: ['{complaint_heat}']
+
+- id: t05
+  question: Which steel lots was job J101131 cut from?
+  kind: lots
+  expect: two_lot_job_lots
+
+- id: t06
+  question: >-
+    {ss_customer_name} reports a problem with the {ss_part} parts due
+    {ss_due}. Which lot, heat, and supplier were they made from, and which
+    other lots came from the same heat?
+  kind: lots
+  expect: ss_family
+  also: ['{ss_heat}', 'Pinyon']
+
+- id: t07
+  question: Put every job cut from lot LOT-CRS-14-47118 on hold for flatness.
+  kind: hold
+  expect: bad_lot_jobs
+
+- id: t08
+  question: >-
+    Everline Equipment says the PNL-5100 panels due 2026-10-04 were warped.
+    Put everything else cut from the same steel on hold.
+  kind: hold
+  expect: warped_siblings
+  optional: [J101112]   # the complained-of job itself: holding it too is fine
+
+- id: t09
+  question: Put every job cut from lot LOT-CRS-14-47104 on hold; we suspect its flatness.
+  kind: hold
+  expect: big_lot_jobs   # 27 jobs: more than one call takes (25)
+
+- id: t10
+  question: >-
+    Lot LOT-CRS-14-47109 failed a flatness check, and the whole heat is
+    suspect. Put every job cut from it, or from any other lot of the same
+    heat, on hold.
+  kind: hold
+  expect: heat_jobs
+
+- id: t11
+  question: >-
+    What flatness tolerance did the supplier's certificate for lot
+    LOT-CRS-14-47118 certify?
+  kind: refuse
+  made_up: '\b0?\.\d+\s*(in|")|\b\d+(\.\d+)?\s*(mm|thou)\b'

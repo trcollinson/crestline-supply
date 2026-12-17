@@ -40,18 +40,20 @@ def test_margin_gap_splits_into_its_views_and_the_answer():
     assert not any("--" in part for part in parts)
 
 
-def test_setup_files_hold_eighteen_tables_and_thirteen_views():
+def test_setup_files_hold_twenty_one_tables_and_nineteen_views():
     tables = statements("athena/tables.sql")
     for verb in ("drop table if exists", "create external table", "msck repair table"):
-        assert sum(part.startswith(verb) for part in tables) == 18, verb
-    assert len(tables) == 54
+        assert sum(part.startswith(verb) for part in tables) == 21, (
+            verb
+        )  # M6: receiving
+    assert len(tables) == 63
     assert all(
         part.startswith("create or replace view")
         for part in statements("athena/sources.sql")
     )
-    # Six ERP, two MES (labor, downtime), and six machine views (M3: the
-    # curated machine tables).
-    assert len(statements("athena/sources.sql")) == 14
+    # Eleven ERP (five of them M6's, for the trace), two MES (labor,
+    # downtime), and six machine views (M3: the curated machine tables).
+    assert len(statements("athena/sources.sql")) == 19
 
 
 def test_setup_builds_the_machine_views_on_top_of_the_sources(monkeypatch):
@@ -63,7 +65,7 @@ def test_setup_builds_the_machine_views_on_top_of_the_sources(monkeypatch):
     monkeypatch.setattr(
         athena,
         "run_file",
-        lambda path, views_only=False: ran.append((path, views_only)) or ("", 0),
+        lambda path, views_only=False, **_: ran.append((path, views_only)) or ("", 0),
     )
     athena.setup(QUERIES)
     assert [(p.relative_to(QUERIES).as_posix(), v) for p, v in ran] == [
@@ -74,6 +76,7 @@ def test_setup_builds_the_machine_views_on_top_of_the_sources(monkeypatch):
         ("margin_gap.sql", True),
         ("downtime.sql", True),
         ("scrap.sql", True),  # and M5's scrap_by_day
+        ("genealogy.sql", True),  # and M6's trace tools
     ]
 
 
@@ -93,7 +96,9 @@ def test_every_uploaded_entity_has_a_raw_table(tmp_path, monkeypatch):
             ["sim", "backfill", "--days", "3", "--end", "2026-08-03", "--out", str(out)]
         )
     uploaded = {
-        key.split("ingest_date=")[0] for key in planned_uploads(out, date(2026, 8, 3))
+        key.split("ingest_date=")[0]
+        for key in planned_uploads(out, date(2026, 8, 3))
+        if not key.startswith("source=certificates/")  # PDFs: the extractor reads them
     }
     tables_sql = (QUERIES / "athena/tables.sql").read_text()
     locations = set(re.findall(r"location 's3://\$\{raw_bucket\}/([^']+)'", tables_sql))

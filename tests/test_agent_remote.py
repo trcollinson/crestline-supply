@@ -85,6 +85,24 @@ def test_a_read_through_the_gateway_equals_duckdb(gateway, duckdb_run, tool, arg
     print(f"{tool} {arguments}: {len(got['rows'])} rows in {reply['_ms']} ms")
 
 
+# M6: the genealogy, on M6's backfill (CRESTLINE_OUT=out-m6): the bad lot
+# forward, and one of its customers' parts back.
+TRACES = [
+    ("trace_lot", {"lot_num": "LOT-CRS-14-47118"}),
+    ("trace_part", {"customer_code": "ALP", "part_num": "BRK-1042"}),
+]
+
+
+@pytest.mark.parametrize("tool, arguments", TRACES)
+def test_a_trace_through_the_gateway_equals_duckdb(
+    gateway, duckdb_run, tool, arguments
+):
+    got, reply = call(gateway, tool, arguments)
+    assert got == plant_data.answer(tool, arguments, duckdb_run)
+    assert got["rows"], (tool, arguments)
+    print(f"{tool} {arguments}: {len(got['rows'])} rows in {reply['_ms']} ms")
+
+
 def test_job_status_through_the_gateway_equals_duckdb(gateway, duckdb_run):
     job = duckdb_run.con.sql(
         "select JobNum from erp_jobs where JobComplete order by JobNum limit 1"

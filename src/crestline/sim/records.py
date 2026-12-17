@@ -127,10 +127,40 @@ class ScenarioEvent:
 
     scenario: str
     event: str
-    machine_id: str
+    machine_id: str | None  # None for an event at no machine (a lot received)
     at: datetime
     local_date: date
     detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class LotRecord:
+    """One lot of sheet stock as it really was (spec §2.2)."""
+
+    lot_num: str
+    material_id: str
+    supplier: str
+    heat_num: str
+    po_num: str
+    ordered_at: datetime
+    received_at: datetime
+    sheets: int
+    received_lb: float
+    sheets_left: int  # at the end of the window
+
+
+@dataclass(slots=True)
+class MaterialConsumptionRecord:
+    """What one job was cut from one lot."""
+
+    lot_num: str
+    job_num: str
+    first_cut_at: datetime
+    last_cut_at: datetime | None = None
+    pieces: int = 0  # good and scrap, cut from this lot
+    piece_lb: float = 0.0
+    sheets: int = 0  # sheets this job started from the lot
+    sheet_lb: float = 0.0
 
 
 @dataclass(slots=True)
@@ -140,3 +170,6 @@ class SimulationResult:
     machine_states: list[MachineStateRecord] = field(default_factory=list)
     cycles: list[CycleRecord] = field(default_factory=list)
     events: list[ScenarioEvent] = field(default_factory=list)
+    lots: list[LotRecord] = field(default_factory=list)
+    material_consumption: list[MaterialConsumptionRecord] = field(default_factory=list)
+    lot_stockouts: int = 0  # sheets the laser needed with the rack empty

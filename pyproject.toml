@@ -10,10 +10,13 @@ requires-python = ">=3.12"
 dependencies = [
     "boto3>=1.43.105",
     "duckdb>=1.5.6",
+    "pillow>=13.0.0",
     "polars>=1.44.2",
     "pyarrow>=25.0.1",
     "pydantic>=2.13.5",
+    "pypdfium2>=5.15.2",
     "pyyaml>=6.0.3",
+    "reportlab>=5.1.3",
     "simpy>=4.1.2",
 ]
 
@@ -30,6 +33,7 @@ dev = [
     "httpx2>=2.16.0",
     "moto[s3]>=5.2.3",
     "pytest>=9.1.1",
+    "pytest-xdist>=3.8.0",
     "ruff>=0.16.9",
 ]
 infra = [
@@ -65,8 +69,10 @@ crestline-agent = { workspace = true }
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["infra", "eval"]
-# Tests marked athena run queries in AWS: `pytest -m athena` runs them.
-addopts = ["-m", "not athena"]
+# Tests marked athena run queries in AWS: `pytest -m athena` runs them, in one
+# process (tests/conftest.py), since they replace shared views.
+# Six workers (pytest-xdist): 10:36 serially, about 5:30 on 6; `-n 0` for one process.
+addopts = ["-m", "not athena", "-n", "6"]
 markers = ["athena: runs on the real Athena in AWS (opt-in; needs the deployed stacks)"]
 filterwarnings = [
     # Mangum asks for an event loop when it starts; Lambda has one, a test doesn't.

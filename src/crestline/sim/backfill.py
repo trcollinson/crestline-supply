@@ -18,13 +18,14 @@ import polars as pl
 
 from crestline.mess import MesMess, load_mess
 from crestline.reference import ReferenceData, load_reference_data
+from crestline.reference.grades import load_grades
 
 from .clock import PLANT_TZ
 from .jobs import generate_jobs
 from .plant import simulate
 from .records import JobStatus
 from .scenarios import load_scenarios
-from .systems import erp, injection, machines, mes
+from .systems import certificates, erp, injection, machines, material, mes
 from .truth import build_truth_tables, write_truth
 
 EXTRACT_LOCAL_TIME = time(6, 0)
@@ -76,6 +77,9 @@ def run_backfill(
     jobs = generate_jobs(reference, first_day, last_day, seed)
     result = simulate(reference, jobs, first_day, last_day, seed, scenarios=scenarios)
     truth = build_truth_tables(result, reference)
+    if result.lot_stockouts:
+        # The plant model never waits for steel; a reorder point is too low.
+        print(f"warning: the laser found the rack empty {result.lot_stockouts} times")
 
     # An earlier run's scenario events, if that run had a scenario in time on.
     (out_dir / "truth" / "truth_events.parquet").unlink(missing_ok=True)
@@ -96,10 +100,43 @@ def run_backfill(
         stops, first_day, last_day, extracted_at, out_dir / "mes" / "outbound"
     )
 
-    # The ERP gets its own order book and the MES labor, never the simulation.
+    # The dock's receiving log, which the ERP's lots are keyed in from.
+    receipts = material.receiving_records(truth, mess.receiving, seed)
+    written |= material.write_receiving_files(
+        receipts, last_day, extracted_at, out_dir / "receiving"
+    )
+
+    # The suppliers' certificates, one per lot, with the heat right even
+    # where the dock typed it wrong.
+    mistyped = frozenset(
+        receipts.join(truth["truth_lots"], on="lot_num").filter(
+            pl.col("heat_num") != pl.col("heat_num_right")
+        )["lot_num"]
+    )
+    certs = certificates.build_certificates(
+        truth["truth_lots"], load_grades(reference_dir / "material_grades.yaml"),
+        mess.certificates, seed, never_missing=mistyped,
+    )  # fmt: skip
+    written |= certificates.write_certificates(
+        certs, seed, out_dir / "certificates" / "inbound"
+    )
+    written |= write_truth(
+        {"truth_certificates": certificates.truth_table(certs)}, out_dir / "truth"
+    )
+
+    # The ERP gets its own order book, the MES labor, the dock's paperwork,
+    # and the travelers' lot tags, never the simulation.
     released_at = dict(truth["truth_jobs"].select("job_num", "released_at").iter_rows())
     erp_changes = erp.build_erp(
-        jobs, released_at, scans, reference, mess.erp, extracted_at, seed=seed
+        jobs,
+        released_at,
+        scans,
+        reference,
+        mess.erp,
+        extracted_at,
+        seed=seed,
+        receipts=receipts,
+        lot_tags=material.traveler_lot_tags(truth),
     )
     written |= erp.write_erp(erp_changes, out_dir / "erp")
 
@@ -147,6 +184,8 @@ def _remove_previous_system_outputs(out_dir: Path) -> None:
         "erp/erp.db",
         "mes/outbound/downtime_*.csv",
         "machines/*.jsonl",
+        "receiving/receiving_*.csv",
+        "certificates/inbound/*/*.pdf",
     ):
         for path in out_dir.glob(pattern):
             path.unlink()

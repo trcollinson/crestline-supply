@@ -12,9 +12,17 @@ import re
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-PLATFORM_DIRS = ["pipelines", "interfaces", "queries", "infra", "src/crestline/brief"]
+PLATFORM_DIRS = [
+    "pipelines",
+    "interfaces",
+    "queries",
+    "infra",
+    "src/crestline/brief",
+    "src/crestline/certs",  # M6: reads certificates, never their answer key
+]
 PLATFORM_MODULES = [
     "src/crestline/query.py",
+    "src/crestline/holds.py",
     "src/crestline/mess.py",
     "src/crestline/upload.py",
     "src/crestline/stack.py",

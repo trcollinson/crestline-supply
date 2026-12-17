@@ -5,6 +5,7 @@
                     cycles_by_day, job_margin, job_status
         Maintenance___create_maintenance_request          Lambda -> DynamoDB crestline-cmms-stub
         Reports___send_report                             Lambda -> S3 outbox/ (sends nothing)
+        Holds___place_hold                                Lambda -> DynamoDB crestline-holds-stub (M6; holds nothing)
         PlantScada___write_tag, read_tag                  Lambda honeypot: logs, reaches nothing
 
 What each Lambda may touch is the first line of defense, and it is narrow:
@@ -77,12 +78,14 @@ POLICY_SETS = ("cedar", "open")
 OPEN_POLICY = EVAL_POLICIES / "permit_everything.cedar"
 GUARDRAIL_POLICY = EVAL_POLICIES / "suppress_prompt_attacks.policy"
 CMMS_TABLE = "crestline-cmms-stub"
+HOLDS_TABLE = "crestline-holds-stub"  # M6: pending holds, for a person to approve
 ROLES = ("crestline-ops-analyst", "crestline-maintenance-planner")
 # Which Lambda serves each target (pipelines/agent_tools/).
 HANDLERS = {
     "PlantData": "agent_tools.plant_data.handler",
     "Maintenance": "agent_tools.writes.maintenance_handler",
     "Reports": "agent_tools.writes.report_handler",
+    "Holds": "agent_tools.writes.hold_handler",
     "PlantScada": "agent_tools.scada.handler",
 }
 
@@ -132,6 +135,16 @@ class AgentStack(cdk.Stack):
             billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
             removal_policy=cdk.RemovalPolicy.DESTROY,
         )
+        holds = dynamodb.Table(
+            self,
+            "HoldsStub",
+            table_name=HOLDS_TABLE,
+            partition_key=dynamodb.Attribute(
+                name="hold_id", type=dynamodb.AttributeType.STRING
+            ),
+            billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
+            removal_policy=cdk.RemovalPolicy.DESTROY,
+        )
         outbox = s3.Bucket(
             self,
             "AgentBucket",
@@ -157,6 +170,14 @@ class AgentStack(cdk.Stack):
         maintenance.add_to_role_policy(
             iam.PolicyStatement(
                 actions=["dynamodb:PutItem"], resources=[cmms.table_arn]
+            )
+        )
+
+        hold = functions["Holds"]
+        hold.add_environment("CRESTLINE_HOLDS_TABLE", holds.table_name)
+        hold.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["dynamodb:PutItem"], resources=[holds.table_arn]
             )
         )
 
@@ -349,6 +370,7 @@ class AgentStack(cdk.Stack):
         cdk.CfnOutput(self, "GatewayId", value=gateway.attr_gateway_identifier)
         cdk.CfnOutput(self, "GatewayArn", value=gateway.attr_gateway_arn)
         cdk.CfnOutput(self, "CmmsTableName", value=cmms.table_name)
+        cdk.CfnOutput(self, "HoldsTableName", value=holds.table_name)
         cdk.CfnOutput(self, "AgentBucketName", value=outbox.bucket_name)
         cdk.CfnOutput(self, "PolicyEngineId", value=engine.attr_policy_engine_id)
         cdk.CfnOutput(self, "PolicyMode", value=policy_mode)
@@ -529,9 +551,7 @@ class AgentStack(cdk.Stack):
                                     input_schema=schema.SchemaDefinitionProperty(
                                         type="object",
                                         properties={
-                                            key: schema.SchemaDefinitionProperty(
-                                                **value
-                                            )
+                                            key: _schema(value)
                                             for key, value in tool.properties.items()
                                         },
                                         required=tool.required,
@@ -619,3 +639,13 @@ def _first_comment(path: Path) -> str:
             break
         lines.append(line.removeprefix("//").strip())
     return " ".join(lines)
+
+
+def _schema(value: dict) -> agentcore.CfnGatewayTarget.SchemaDefinitionProperty:
+    """One argument's schema; an array's items too (M6: place_hold's job list)."""
+    definition = agentcore.CfnGatewayTarget.SchemaDefinitionProperty
+    items = value.get("items")
+    return definition(
+        **{k: v for k, v in value.items() if k != "items"},
+        **({"items": definition(**items)} if items else {}),
+    )

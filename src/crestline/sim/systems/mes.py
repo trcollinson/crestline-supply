@@ -238,10 +238,10 @@ def write_labor_files(
     """
     local = scans.with_columns(
         closed_on=pl.col("scan_off").dt.convert_time_zone(LOCAL_TZ).dt.date(),
-        scan_on=_local_text(pl.col("scan_on")),
-        scan_off=_local_text(pl.col("scan_off")),
+        scan_on=local_text(pl.col("scan_on")),
+        scan_off=local_text(pl.col("scan_off")),
     )
-    return _write_nightly_files(
+    return write_nightly_files(
         local, "labor", LABOR_FILE_COLUMNS, first_day, last_day, extracted_at, out_dir
     )
 
@@ -442,7 +442,7 @@ def write_downtime_files(
     local = records.with_columns(
         closed_on=pl.col("ended_at").dt.convert_time_zone(LOCAL_TZ).dt.date()
     )
-    return _write_nightly_files(
+    return write_nightly_files(
         local,
         "downtime",
         DOWNTIME_FILE_COLUMNS,
@@ -456,7 +456,7 @@ def write_downtime_files(
 # --- Shared ---------------------------------------------------------------------
 
 
-def _local_text(column: pl.Expr) -> pl.Expr:
+def local_text(column: pl.Expr) -> pl.Expr:
     return column.dt.convert_time_zone(LOCAL_TZ).dt.strftime(LOCAL_TIMESTAMP)
 
 
@@ -470,7 +470,7 @@ def _minute_text(column: pl.Expr) -> pl.Expr:
     )
 
 
-def _write_nightly_files(
+def write_nightly_files(
     local: pl.DataFrame,
     prefix: str,
     columns: list[str],

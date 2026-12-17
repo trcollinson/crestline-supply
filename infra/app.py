@@ -140,6 +140,8 @@ def build_app(context: dict | None = None) -> cdk.App:
     # -c briefClockAnchor=2026-11-23 replays the plant a morning per weekday
     # (both, or neither: then every run writes the last morning with data);
     # -c briefSchedule='cron(...)' replaces 05:30 weekdays, for a test run.
+    # -c briefPaused=true disables the schedule (M6: while another backfill's
+    # data is loaded under it), so the deployed stack still matches the repo.
     tags = {"project": "crestline", "layer": "brief", "milestone": "M5"}
     brief = BriefStack(
         app,
@@ -149,6 +151,7 @@ def build_app(context: dict | None = None) -> cdk.App:
         curated_bucket=curated.bucket,
         email=app.node.try_get_context("briefEmail"),
         schedule=app.node.try_get_context("briefSchedule"),
+        paused=str(app.node.try_get_context("briefPaused")).lower() == "true",
         clock_start=app.node.try_get_context("briefClockStart"),
         clock_anchor=app.node.try_get_context("briefClockAnchor"),
         tags=tags,

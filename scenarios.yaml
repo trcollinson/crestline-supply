@@ -1,10 +1,11 @@
 # Hidden scenarios (spec §3.5): the stories the data platform is supposed to
 # find without looking at the answer key. Each one can be toggled off.
 #
-# Built so far: the slow second shift (M1, on) and the degrading laser nozzle
-# (M5, off here so this file still reproduces M1 to M4's numbers; M5's backfill
-# turns it on with eval/scenarios_nozzle.yaml). The others (oven_zone3_drift,
-# bad_material_lot) are added in the milestone that needs them; listing one
+# Built so far: the slow second shift (M1, on), the degrading laser nozzle
+# (M5), and the bad lot of steel (M6). The last two are off here so this file
+# still reproduces every number published before them; M5's backfill turns the
+# nozzle on with eval/scenarios_nozzle.yaml, M6's the bad lot with
+# eval/scenarios_bad_lot.yaml. oven_zone3_drift is added in M8; listing it
 # here before it is built is an error.
 
 pb02_second_shift_setups:
@@ -20,3 +21,9 @@ laser_nozzle_degradation:
   noticed_weekly_rate: 0.05   # Monday's look at last week's laser scrap; above this, the nozzle is changed
   nozzle_change_minutes: [30, 90]
   max_ramp_working_days: 15   # a guard: the ramp ends here if nobody has noticed
+
+bad_material_lot:
+  enabled: false
+  start_day: 70        # the first lot of the material received on or after this day (day 70 is Fri Sep 11)
+  material_id: CRS-14
+  scrap_rate: 0.12     # BAD_MATERIAL_FLATNESS share of the lot's otherwise good pieces, at LASER and again at BRAKE

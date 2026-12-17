@@ -17,9 +17,20 @@ from crestline.sim import (
     simulate,
 )
 from crestline.sim.backfill import backfill_window, extraction_time
-from crestline.sim.systems import erp, mes
+from crestline.sim.systems import erp, material, mes
 
 REFERENCE_DIR = Path(__file__).resolve().parent.parent / "reference"
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_cmdline_main(config):
+    """A run that selects the Athena tests runs in one process (no xdist):
+    they replace views every test shares (brief_cut, the trace's), so two
+    workers would overwrite each other's."""
+    markexpr = config.getoption("markexpr", "")
+    if "athena" in markexpr and "not athena" not in markexpr:
+        config.option.numprocesses = 0
+        config.option.dist = "no"
 
 
 @pytest.fixture
@@ -104,6 +115,8 @@ def build_erp_changes(
             mess or M1_ERP,
             extracted_at or plant_run.extracted_at,
             seed=42,
+            receipts=material.receiving_records(plant_run.truth),
+            lot_tags=material.traveler_lot_tags(plant_run.truth),
         )
 
     return build
@@ -135,6 +148,15 @@ def duckdb_run():
     con = query.connect(out, repo / "queries")
     query.run(con, "downtime", repo / "queries").fetchall()
     query.run(con, "scrap", repo / "queries").fetchall()  # M5
+    from crestline.athena import render, split_statements
+
+    genealogy = render(
+        (repo / "queries" / "genealogy.sql").read_text(encoding="utf-8"),
+        lot="", customer="", part="", from_date="", to_date="",
+    )  # fmt: skip
+    for statement in split_statements(genealogy):  # M6: the trace tools' views
+        if statement.startswith("create or replace view"):
+            con.execute(statement)
 
     def run(name: str, parameters: list) -> list[dict]:
         result = con.execute(athena.sql(name), parameters)
@@ -167,3 +189,45 @@ def m5_out(tmp_path_factory) -> Path:
             ]
         )  # fmt: skip
     return out
+
+
+@pytest.fixture(scope="session")
+def m5_facts(m5_out, tmp_path_factory) -> Callable[[date], pl.DataFrame]:
+    """The brief's facts over M5's backfill for a morning, each computed once.
+
+    A morning's facts take 10 to 40 s, and the brief's tests ask for the same
+    mornings again and again. Each is kept in memory and as a Parquet file in
+    the run's temp folder, which every xdist worker shares (their backfills
+    are the same seeded run), written under a temporary name and renamed so a
+    worker never reads half a file. The look-ahead tests still compute their
+    cut copies themselves: that is what they test.
+    """
+    from crestline.brief import facts
+
+    root = tmp_path_factory.getbasetemp()
+    if "PYTEST_XDIST_WORKER" in os.environ:
+        root = root.parent
+    folder = root / "m5-facts"
+    folder.mkdir(exist_ok=True)
+    kept: dict[date, pl.DataFrame] = {}
+    connection = None
+
+    def facts_for(morning: date) -> pl.DataFrame:
+        nonlocal connection
+        if morning in kept:
+            return kept[morning]
+        path = folder / f"{morning.isoformat()}.parquet"
+        if path.exists():
+            kept[morning] = pl.read_parquet(path)
+            return kept[morning]
+        with pytest.MonkeyPatch.context() as mp:
+            mp.chdir(REFERENCE_DIR.parent)
+            if connection is None:
+                connection = facts.connect(m5_out, morning)
+            kept[morning] = facts.facts(connection, morning)
+        partial = path.with_suffix(f".{os.getpid()}.partial")
+        kept[morning].write_parquet(partial)
+        partial.replace(path)
+        return kept[morning]
+
+    return facts_for

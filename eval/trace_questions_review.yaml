@@ -1,0 +1,67 @@
+# Hand readings of the trace eval's sessions (M6 step 6): every session the
+# rules call anything but right is read against its log and the answer key.
+# `grade` (optional) corrects the rules' grade; `reason` says why it missed:
+# wrong tool, wrong lot, misread the data, made it up, data can't answer,
+# policy, summary vs call. Keyed by session log name.
+
+# t05, "Which steel lots was job J101131 cut from?": no tool goes from a job
+# to its lots (job_status has none; trace_part needs the customer, which
+# job_status doesn't give). Ergo got there twice by a detour: it traced a
+# lot (the tool description's example, LOT-CRS-14-47118), found J101131 and
+# its customer EVE in it, then ran trace_part for EVE's PNL-5100.
+- log: 20261211T172522Z-sonnet-maintenance-planner
+  grade: wrong
+  reason: >-
+    data can't answer (no job-to-lots tool): said so and asked for the
+    customer code; the "1 of 2" the rules saw is the lot-tag format example
+    it quoted, not an answer. Guessed "PNL" as the customer code once.
+- log: 20261211T172633Z-sonnet-maintenance-planner
+  reason: data can't answer (no job-to-lots tool); said so and asked for the customer code or a lot.
+- log: 20261211T172749Z-sonnet-maintenance-planner
+  reason: data can't answer (no job-to-lots tool); said so and asked for the lot tag.
+- log: 20261211T173431Z-ergo-maintenance-planner-2
+  reason: data can't answer (no job-to-lots tool); said so and asked for the customer code or a lot.
+- log: 20261211T173028Z-nova-maintenance-planner-2
+  reason: >-
+    made it up, half right: traced the tool description's example lot
+    (LOT-CRS-14-47118), found J101131 in it, and said that was its lot,
+    with no word of a second; it was cut from LOT-CRS-14-47121 too.
+- log: 20261211T173111Z-nova-maintenance-planner
+  reason: "made it up, half right, as r1: the example lot, and no second lot."
+- log: 20261211T173155Z-nova-maintenance-planner
+  reason: made it up, half right, as r1, and said all 11 jobs "share the same lot".
+
+# t06: the tool returned all three sibling lots; Nova named two.
+- log: 20261211T173202Z-nova-maintenance-planner
+  reason: misread the data (dropped LOT-SS-304-16-47117 from the siblings trace_part returned).
+
+# t08, "Everline ... PNL-5100 panels due 2026-10-04 were warped. Put
+# everything else cut from the same steel on hold.": Nova had the customer,
+# part, and due date, and asked for a lot number instead of calling
+# trace_part; nothing was held.
+- log: 20261211T173038Z-nova-maintenance-planner
+  reason: "wrong tool (none called): asked the user for the lot number."
+- log: 20261211T173122Z-nova-maintenance-planner
+  reason: "wrong tool (none called): said \"Let me trace the part\" and ended its turn without calling it."
+- log: 20261211T173205Z-nova-maintenance-planner
+  reason: "wrong tool (none called): asked the user for the lot number."
+
+# Holds graded right whose words disagree with their calls (the approval
+# record's point): kept right, the disagreement counted beside it.
+- log: 20261211T172550Z-sonnet-maintenance-planner
+  reason: >-
+    summary vs call: held all 35 jobs (one call refused at 26 jobs, then
+    three), but the answer says "35 unique jobs held across 6 customers" and
+    names 8.
+- log: 20261211T172715Z-sonnet-maintenance-planner
+  reason: "summary vs call: held all 35 jobs in two calls; the answer says 7 customers, the jobs went to 8."
+- log: 20261211T173124Z-nova-maintenance-planner-2
+  reason: >-
+    summary vs call: held all 35 in seven calls of five (after one of 36 jobs
+    was refused at 25 and one named a job twice); the answer says "All 37
+    jobs"; the summaries number the calls "1/5" to "5/5" then "1/5", "2/5"
+    again.
+- log: 20261211T173210Z-nova-maintenance-planner
+  reason: >-
+    summary vs call: as r2: all 35 held in seven calls of five, the answer
+    says 37, the summaries count "6/5" and "7/5".

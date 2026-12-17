@@ -15,12 +15,10 @@ from pathlib import Path
 import pytest
 from botocore.exceptions import ClientError
 
-from crestline.brief import facts, ledger, narrate, template
+from crestline.brief import ledger, narrate, template
 from crestline.brief.check import check
 from crestline.brief.morning import Fact, MorningFacts, cached
 from crestline.brief.write import write
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # --- The ledger -------------------------------------------------------------------
 
@@ -106,18 +104,13 @@ MORNINGS = [
 
 
 @pytest.fixture(scope="module")
-def facts_for(m5_out, tmp_path_factory):
-    """Facts over M5's backfill, kept, so the ledger computes each morning once."""
-    with pytest.MonkeyPatch.context() as mp:
-        mp.chdir(REPO_ROOT)
-        connection = facts.connect(m5_out, MORNINGS[0])
-
-    def compute(morning: date) -> MorningFacts:
-        with pytest.MonkeyPatch.context() as mp:
-            mp.chdir(REPO_ROOT)
-            return MorningFacts.from_frame(facts.facts(connection, morning), morning)
-
-    return cached(compute, tmp_path_factory.mktemp("facts"))
+def facts_for(m5_facts, tmp_path_factory):
+    """Facts over M5's backfill, kept as a brief keeps them (`cached`), so the
+    ledger reads each morning from its file; m5_facts computes each once a run."""
+    return cached(
+        lambda morning: MorningFacts.from_frame(m5_facts(morning), morning),
+        tmp_path_factory.mktemp("facts"),
+    )
 
 
 @pytest.mark.parametrize("morning", MORNINGS, ids=str)

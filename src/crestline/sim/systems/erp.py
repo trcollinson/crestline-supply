@@ -36,7 +36,12 @@ What changes in the ERP, and when (its change log):
   standard cost.
 - **The nightly labor batch.** Each working night the ERP posts the closed
   scans of earlier days: one `LaborDetails` row per scan, then new versions
-  of the operations, job, and costs those scans touched.
+  of the operations, job, and costs those scans touched. When it posts a
+  job's laser operation complete, it also posts the lot tags off the job's
+  traveler: one `JobMaterialLots` row per lot the job was cut from, its
+  issued lb shared out by the pieces cut from each.
+- **Lots received.** The receiving clerk keys each lot into `MaterialLots`
+  from the dock's paperwork as it comes in.
 
 Master data (work centers, customers, parts, revisions) was set up before
 the window and never changes in it.
@@ -232,6 +237,29 @@ ENTITIES: dict[str, dict[str, str]] = {
         "ActMaterialCost": "REAL",
         "LastModified": "TIMESTAMP",
     },
+    # Sheet stock as it was received (M6), keyed in from the dock's paperwork.
+    # Listed last, with the lot issues, so the older tables are created as before.
+    "MaterialLots": {
+        "Company": "TEXT",
+        "LotNum": "TEXT",
+        "PartNum": "TEXT",  # the sheet material
+        "Supplier": "TEXT",
+        "HeatNum": "TEXT",
+        "ReceivedAt": "TIMESTAMP",
+        "ReceivedLb": "REAL",
+        "PONum": "TEXT",
+        "LastModified": "TIMESTAMP",
+    },
+    # Which lots a job's material came from, off its traveler (M6). Issued at
+    # release with no lot (`JobMaterials`); the lots are known once it is cut.
+    "JobMaterialLots": {
+        "Company": "TEXT",
+        "JobNum": "TEXT",
+        "MtlSeq": "INTEGER",
+        "LotNum": "TEXT",
+        "IssuedQty": "REAL",  # lb, the job's issue shared out by pieces cut
+        "LastModified": "TIMESTAMP",
+    },
 }
 
 PRIMARY_KEYS = {
@@ -246,6 +274,8 @@ PRIMARY_KEYS = {
     "JobMaterials": ["JobNum", "MtlSeq"],
     "LaborDetails": ["LaborDtlSeq"],
     "JobCosts": ["JobNum"],
+    "MaterialLots": ["LotNum"],
+    "JobMaterialLots": ["JobNum", "MtlSeq", "LotNum"],
 }
 
 
@@ -334,13 +364,17 @@ def build_erp(
     calendar: ShiftCalendarConfig | None = None,
     *,
     seed: int,
+    receipts: pl.DataFrame | None = None,
+    lot_tags: pl.DataFrame | None = None,
 ) -> ErpChanges:
     """The ERP's change log up to `extracted_at`; nothing later has happened yet.
 
     `released_at` is when each job was released in the ERP; the plant model
     decides when during 1st shift the planner gets to it. `seed` drives the
     ERP's own mistakes (duplicate orders, splits), each on a stream of its
-    own, so turning one on or off moves nothing else.
+    own, so turning one on or off moves nothing else. `receipts` is the
+    dock's receiving log and `lot_tags` the travelers' lot tags
+    (`material.py`); without them the ERP has no lots.
     """
     rules = _Rules(
         parts={(p.part_id, p.rev): p for p in reference.parts},
@@ -364,6 +398,8 @@ def build_erp(
         + _releases(generated, entered_at, released_at, rules)
         + _split_changes(splits, entered_at, posted, rules)
         + _labor_batches(posted, generated, entered_at, splits, rules)
+        + _lots_received(receipts)
+        + _lot_issues(lot_tags, posted, generated, rules)
     )
     timed = [change for change in timed if change.at <= extracted_at]
     timed.sort(key=lambda change: change.at)
@@ -723,6 +759,84 @@ def _labor_batches(
             ]
             changes.append(Change(at, "Jobs", job_row))
             changes.append(Change(at, "JobCosts", costs))
+    return changes
+
+
+def _lots_received(receipts: pl.DataFrame | None) -> list[Change]:
+    """The receiving clerk keys in each lot as the dock receives it."""
+    if receipts is None:
+        return []
+    return [
+        Change(
+            r["received_at"],
+            "MaterialLots",
+            {
+                "Company": COMPANY,
+                "LotNum": r["lot_num"],
+                "PartNum": r["material"],
+                "Supplier": r["supplier"],
+                "HeatNum": r["heat_num"],
+                "ReceivedAt": _timestamp(r["received_at"]),
+                "ReceivedLb": r["weight_lb"],
+                "PONum": r["po_num"],
+                "LastModified": _timestamp(r["received_at"]),
+            },
+        )
+        for r in receipts.iter_rows(named=True)
+    ]
+
+
+def _lot_issues(
+    lot_tags: pl.DataFrame | None,
+    posted: list[PostedLabor],
+    generated: GeneratedJobs,
+    rules: _Rules,
+) -> list[Change]:
+    """Each job's lots, posted with the batch that posts its laser operation complete.
+
+    The job was issued its sheet stock at release, at standard and with no
+    lot. The traveler says which lots it was really cut from and how many
+    pieces came from each, and the issue is shared out by those pieces (the
+    last lot takes the remainder), so a job's lot rows sum to what was
+    issued. A split job was cut whole under the parent's number, so the
+    parent's rows share out the quantity issued before the split, and the
+    child gets none.
+    """
+    if lot_tags is None:
+        return []
+    laser_done: dict[tuple[str, int], datetime] = {}
+    for labor in posted:
+        if labor.op_complete and labor.work_center == "LASER":
+            laser_done.setdefault((labor.job_num, labor.op_seq), labor.posted_at)
+    jobs = {job.job_num: job for job in generated.jobs}
+    changes: list[Change] = []
+    for (job_num,), tags in lot_tags.group_by(["job_num"], maintain_order=True):
+        job = jobs[job_num]
+        part = rules.parts[(job.part_id, job.rev)]
+        laser_op = next(op for op in part.routing if op.work_center == "LASER")
+        at = laser_done.get((job_num, laser_op.op_seq))
+        if at is None:
+            continue  # the laser hasn't posted complete yet
+        issued = round(job.qty_released * part.weight_lb, DECIMALS)
+        pieces = tags["pieces"].sum()
+        shared = 0.0
+        for i, (lot_num, lot_pieces) in enumerate(
+            tags.select("lot_num", "pieces").iter_rows()
+        ):
+            if i < tags.height - 1:
+                qty = round(issued * lot_pieces / pieces, DECIMALS)
+            else:
+                qty = round(issued - shared, DECIMALS)
+            shared += qty
+            row: Row = {
+                "Company": COMPANY,
+                "JobNum": job_num,
+                "MtlSeq": MATERIAL_SEQ,
+                "LotNum": lot_num,
+                "IssuedQty": qty,
+                "LastModified": _timestamp(at),
+            }
+            changes.append(Change(at, "JobMaterialLots", row))
     return changes
 
 

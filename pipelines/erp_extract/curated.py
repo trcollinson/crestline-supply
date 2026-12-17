@@ -49,6 +49,8 @@ TABLES: dict[str, str] = {
     "JobMaterials": "erp_job_materials",
     "LaborDetails": "erp_labor_details",
     "JobCosts": "erp_job_costs",
+    "MaterialLots": "erp_material_lots",
+    "JobMaterialLots": "erp_job_material_lots",
 }
 
 # entity -> (field, Iceberg type), in the order the API serves them
@@ -160,6 +162,25 @@ COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         ("ActLaborCost", "double"),
         ("ActBurdenCost", "double"),
         ("ActMaterialCost", "double"),
+        ("LastModified", "timestamp"),
+    ),
+    "MaterialLots": (
+        ("Company", "string"),
+        ("LotNum", "string"),
+        ("PartNum", "string"),
+        ("Supplier", "string"),
+        ("HeatNum", "string"),
+        ("ReceivedAt", "timestamp"),
+        ("ReceivedLb", "double"),
+        ("PONum", "string"),
+        ("LastModified", "timestamp"),
+    ),
+    "JobMaterialLots": (
+        ("Company", "string"),
+        ("JobNum", "string"),
+        ("MtlSeq", "int"),
+        ("LotNum", "string"),
+        ("IssuedQty", "double"),
         ("LastModified", "timestamp"),
     ),
 }

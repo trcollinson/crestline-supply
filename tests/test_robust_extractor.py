@@ -233,7 +233,7 @@ def test_each_entity_is_read_the_way_it_changes(tmp_path):
     assert extractor.tally.reads == {
         "full": 3 * 4,  # master data, every run
         "sequence": 3,  # LaborDetails
-        "incremental": 3 * 6,  # orders, lines, and the four job entities
+        "incremental": 3 * 8,  # orders, lines, the four job entities, and lots
         "sweep": 2 * 4,  # the four job entities, on runs 1 and 3
     }
 

@@ -77,7 +77,7 @@ class Athena:
         """Create the raw tables and every view; returns bytes scanned.
 
         The sources, the machine views, and the views the margin, downtime,
-        and scrap questions build on: the agent's tools read those directly
+        scrap, and genealogy questions build on: the agent's tools read those directly
         (M4), so they exist without the questions being asked first. Only
         the views: the questions' answers aren't run.
         """
@@ -87,6 +87,13 @@ class Athena:
         scanned += self.run_file(queries_dir / "margin_gap.sql", views_only=True)[1]
         scanned += self.run_file(queries_dir / "downtime.sql", views_only=True)[1]
         scanned += self.run_file(queries_dir / "scrap.sql", views_only=True)[1]
+        # M6: the genealogy's views; the agent's trace tools read lot_jobs and
+        # lot_siblings. An empty ask: `crestline trace` replaces trace_ask.
+        scanned += self.run_file(
+            queries_dir / "genealogy.sql",
+            views_only=True,
+            lot="", customer="", part="", from_date="", to_date="",
+        )[1]  # fmt: skip
         return scanned
 
     def run_query(self, name: str, queries_dir: Path = QUERIES_DIR) -> QueryResult:

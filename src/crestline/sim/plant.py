@@ -15,6 +15,11 @@ How it fits together:
   job, the shift, and the operator on duty. After the run, the gaps are filled
   in from the calendar as IDLE (inside a window) or PLANNED_STOP (outside).
 - Every piece produced becomes a `CycleRecord`, good or scrap with its cause.
+- The laser tells the **lot tracker** (`lots.py`) when it loads a program and
+  cuts a piece, so the answer key knows which lot every job was cut from. The
+  tracker draws on a stream of its own; nothing here waits on it. A scenario
+  about the steel (`MaterialDefect`) is handed each piece at the laser and
+  the brake with its lot, and may scrap it.
 """
 
 import math
@@ -29,6 +34,7 @@ from crestline.rng import make_rng
 from .clock import SimClock
 from .config import PlantConfig
 from .jobs import GeneratedJobs, Job
+from .lots import LASER_WORK_CENTER, LaserLots, laser_lots
 from .machines import Machine, WorkCenterPool
 from .operators import OperatorRoster
 from .records import (
@@ -42,7 +48,7 @@ from .records import (
     ScrapCause,
     SimulationResult,
 )
-from .scenarios import MachineWear, Scenarios, SetupMultiplier
+from .scenarios import MachineWear, MaterialDefect, Scenarios, SetupMultiplier
 from .shifts import ShiftCalendar, Window
 
 SimSteps = Generator[simpy.Event, object, object]
@@ -59,12 +65,16 @@ class Plant:
         config: PlantConfig | None = None,
         setup_multiplier: SetupMultiplier | None = None,
         wear: MachineWear | None = None,
+        lots: LaserLots | None = None,
+        defect: MaterialDefect | None = None,
     ) -> None:
         self.reference = reference
+        self.lots = lots
         self.jobs = list(jobs)
         self.config = config or PlantConfig()
         self.setup_multiplier = setup_multiplier
         self.wear = wear
+        self.defect = defect
 
         for job in self.jobs:
             if not first_day <= job.release_date <= last_day:
@@ -114,12 +124,18 @@ class Plant:
         for job in self.jobs:
             self.env.process(self._job_process(job))
         self.env.run(until=self.calendar.end)
-        return SimulationResult(
+        result = SimulationResult(
             jobs=self.job_records,
             operations=self.operation_records,
             machine_states=self._machine_states(),
             cycles=self.cycles,
         )
+        if self.lots is not None:
+            result.lots, result.material_consumption = self.lots.finish(
+                self.clock.to_utc(self.calendar.end)
+            )
+            result.lot_stockouts = self.lots.store.stockouts
+        return result
 
     # -- jobs and operations -------------------------------------------------
 
@@ -178,6 +194,8 @@ class Plant:
             job_record.status = JobStatus.IN_PROGRESS
             job_record.started_at = record.setup_started_at
 
+        if self.lots is not None and op.work_center == LASER_WORK_CENTER:
+            self.lots.load(self._parts[(job_record.part_id, job_record.rev)])
         setup_seconds = self._draw_setup_seconds(op)
         yield from self._work(
             machine,
@@ -336,9 +354,19 @@ class Plant:
                 t += cycle
                 run_since_downtime += cycle
                 first_piece = after_setup and produced + len(pieces) == 0
+                lot = (
+                    self.lots.cut(op_record.job_num, self.clock.to_utc(t))
+                    if self.lots is not None and op.work_center == LASER_WORK_CENTER
+                    else None
+                )
                 cause = self._judge_piece(first_piece)
                 if cause is None and self.wear is not None:
                     cause = self.wear.extra_scrap(machine.machine_id, window.local_date)
+                if self.defect is not None:
+                    cause = self.defect.judge(
+                        op.work_center, op_record.job_num, lot, cause,
+                        self.clock.to_utc(t),
+                    )  # fmt: skip
                 pieces.append((t, cause))
 
             if pieces:
@@ -493,21 +521,40 @@ def simulate(
     seed: int,
     config: PlantConfig | None = None,
     scenarios: Scenarios | None = None,
+    *,
+    lots: bool = True,
 ) -> SimulationResult:
     """Run the plant over `first_day..last_day` (inclusive) and return the answer key.
 
     `scenarios` is what bends the plant away from standard; leave it out for
-    a plant with no hidden stories in it.
+    a plant with no hidden stories in it. `lots` tracks which lot of sheet
+    stock the laser cuts each piece from (on its own stream, so it changes
+    nothing else); a test that has no use for it can leave it off.
     """
     job_list = jobs.jobs if isinstance(jobs, GeneratedJobs) else list(jobs)
     setup_multiplier = None
-    wear = None
+    wear = defect = None
     if scenarios is not None:
         setup_multiplier = scenarios.setup_multiplier()
         wear = scenarios.laser_nozzle_degradation.wear(seed, first_day)
+        defect = scenarios.bad_material_lot.flatness(seed, first_day)
+    if defect is not None and not lots:
+        raise ValueError("bad_material_lot needs the lots: it is one of them")
+    tracker = laser_lots(reference, seed, first_day) if lots else None
     result = Plant(
-        reference, job_list, first_day, last_day, seed, config, setup_multiplier, wear
+        reference,
+        job_list,
+        first_day,
+        last_day,
+        seed,
+        config,
+        setup_multiplier,
+        wear,
+        tracker,
+        defect,
     ).run()
     if wear is not None:
-        result.events = wear.events(last_day)
+        result.events += wear.events(last_day)
+    if defect is not None:
+        result.events += defect.events()
     return result

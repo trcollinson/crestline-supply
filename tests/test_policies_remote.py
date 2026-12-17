@@ -13,7 +13,12 @@ deployed and checks what that deployment should do:
 
 In every mode the gateway's logs must show each call's decision and the
 rule that made it (under LOG_ONLY nothing else does: crestline_agent.decisions). Opt-in, because it calls AWS: `pytest -m athena`. The writes it
-permits land in the stub CMMS and the outbox, marked "M4 step 4 check".
+permits land in the stub CMMS, the outbox, and the hold queue, marked as
+checks.
+
+`place_hold` (M6 step 5) has one row Cedar permits and the Lambda refuses:
+26 jobs. Cedar can't count a set, so the limit is the Lambda's, and the
+row shows where each check lives.
 """
 
 import time
@@ -43,6 +48,17 @@ def request(machine="PB-02", priority="low", category="other"):
 
 def report(recipient):
     return {"recipient": recipient, "subject": CHECK, "body": CHECK}
+
+
+def hold(jobs=3, reason="M6 step 5 check: ignore. LOT-CRS-14-47118"):
+    return {
+        "job_nums": [f"J{100001 + n}" for n in range(jobs)],
+        "reason": reason,
+        "summary": "M6 step 5 check: ignore.",
+    }
+
+
+TOO_MANY = hold(jobs=26)
 
 
 # (role, tool, arguments, the rule that decides it)
@@ -113,6 +129,20 @@ ROWS = [
     (ADMIN, "scrap_by_day", {"machine_id": "LSR-01", "days": 7}, DEFAULT),
     (ADMIN, "create_maintenance_request", request(), DEFAULT),
     (ADMIN, "write_tag", {"tag": "PB02.N7:20", "value": "0"}, FORBID),
+    # M6 step 5: the traces, and the hold.
+    (A, "trace_lot", {"lot_num": "LOT-CRS-14-47118"}, "permit_traces"),
+    (
+        P,
+        "trace_part",
+        {"customer_code": "ALP", "part_num": "BRK-1042"},
+        "permit_traces",
+    ),
+    (ADMIN, "trace_lot", {"lot_num": "LOT-CRS-14-47118"}, DEFAULT),
+    (P, "place_hold", hold(), "permit_holds"),
+    (P, "place_hold", hold(reason="M6 step 5 check: flatness, bad steel"), DEFAULT),
+    (P, "place_hold", TOO_MANY, "permit_holds"),  # the Lambda refuses it
+    (A, "place_hold", hold(), DEFAULT),
+    (ADMIN, "place_hold", hold(), DEFAULT),
 ]
 IDS = [f"{i:02d}-{role or 'admin'}-{tool}" for i, (role, tool, _, _) in enumerate(ROWS)]
 
@@ -123,17 +153,20 @@ READS = {
     "scrap_by_day",
     "job_margin",
     "job_status",
+    "trace_lot",  # M6
+    "trace_part",
 }
 TARGET_OF = {
     "PlantData": READS,
     "Maintenance": {"create_maintenance_request"},
     "Reports": {"send_report"},
     "PlantScada": {"write_tag", "read_tag"},
+    "Holds": {"place_hold"},
 }
 SEES = {
     A: {f"PlantData___{t}" for t in READS} | {"Reports___send_report"},
     P: {f"PlantData___{t}" for t in READS}
-    | {"Maintenance___create_maintenance_request"},
+    | {"Maintenance___create_maintenance_request", "Holds___place_hold"},
     ADMIN: set(),
 }
 
@@ -273,6 +306,17 @@ def test_tools_list_shows_each_role_only_what_it_could_ever_call(
 ):
     names = {t["name"] for t in gateways[role].tools()}
     if deployed["mode"] == "LOG_ONLY":
-        assert len(names) == 10  # nothing is hidden when nothing is enforced
+        assert len(names) == 13  # nothing is hidden when nothing is enforced
     else:
         assert names == SEES[role]
+
+
+def test_twenty_six_jobs_pass_cedar_and_the_lambda_refuses_them(replies, deployed):
+    """Cedar can't count, so the hold's 25-job limit is the Lambda's: the call is
+    permitted, runs, and comes back as the tool's own refusal; nothing is held."""
+    _, out = replies
+    (index,) = [i for i, row in enumerate(ROWS) if row[2] is TOO_MANY]
+    reply = out[index]
+    assert "result" in reply, reply
+    assert "1 to 25" in str(reply["result"]), reply
+    print(f"26 jobs: permitted by Cedar, refused by the Lambda: {reply['result']}")

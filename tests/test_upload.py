@@ -47,7 +47,10 @@ def out(tmp_path) -> Path:
         "mes/outbound/labor_20260930.csv": "record_id,record_type\r\n",
         "machines/pb01.jsonl": '{"topic": "crestline/p10/gw01/pb01/data"}\n',
         "machines/pb02.jsonl": '{"topic": "crestline/p10/gw02/pb02/cnt"}\n',
+        "receiving/receiving_20260930.csv": "receipt_id,received_at\r\n",
+        "certificates/inbound/pinyon-metals/PO071948_certs.pdf": "%PDF-1.4",
         "truth/truth_costs.parquet": "answer key",
+        "truth/truth_certificates.parquet": "answer key",
     }
     out = tmp_path / "out"
     for name, text in files.items():
@@ -67,12 +70,14 @@ def version_count(s3) -> int:
 def test_files_land_under_source_entity_and_ingest_date(out, s3):
     upload_backfill(out, INGEST, BUCKET, s3)
     assert bucket_keys(s3) == [
+        "source=certificates/entity=pinyon-metals/ingest_date=2026-10-01/PO071948_certs.pdf",
         "source=erp/entity=JobCosts/ingest_date=2026-10-01/JobCosts.jsonl",
         "source=erp/entity=Jobs/ingest_date=2026-10-01/Jobs.jsonl",
         "source=machines/entity=pb01/ingest_date=2026-10-01/pb01.jsonl",
         "source=machines/entity=pb02/ingest_date=2026-10-01/pb02.jsonl",
         "source=mes/entity=labor/ingest_date=2026-10-01/labor_20260929.csv",
         "source=mes/entity=labor/ingest_date=2026-10-01/labor_20260930.csv",
+        "source=receiving/entity=receiving/ingest_date=2026-10-01/receiving_20260930.csv",
     ]
 
 
@@ -96,10 +101,10 @@ def test_files_go_up_byte_for_byte(out, s3):
 def test_second_upload_changes_nothing(out, s3):
     first = upload_backfill(out, INGEST, BUCKET, s3)
     second = upload_backfill(out, INGEST, BUCKET, s3)
-    assert len(first.uploaded) == 6
+    assert len(first.uploaded) == 8
     assert (second.uploaded, second.deleted) == ([], [])
     assert second.unchanged == first.uploaded
-    assert version_count(s3) == 6  # identical files add no new versions
+    assert version_count(s3) == 8  # identical files add no new versions
 
 
 def test_changed_file_is_replaced(out, s3):
@@ -111,7 +116,7 @@ def test_changed_file_is_replaced(out, s3):
     assert s3.get_object(Bucket=BUCKET, Key=key)["Body"].read() == (
         b'{"JobNum": "J100002"}\n'
     )
-    assert version_count(s3) == 7  # the replaced copy is kept as a version
+    assert version_count(s3) == 9  # the replaced copy is kept as a version
 
 
 def test_files_the_backfill_no_longer_writes_are_deleted_from_that_date_only(out, s3):
@@ -182,8 +187,14 @@ def test_backfill_upload_twice_leaves_one_copy_of_each_file(tmp_path, monkeypatc
         planned = planned_uploads(out, date(2026, 8, 3))
         assert bucket_keys(s3) == sorted(planned)
 
-    files = len(planned)  # 11 ERP entities, 3 MES days x 2 files, 5 machines
-    assert files == 22
+    # 13 ERP entities, 3 MES days x 2 files, 5 machines, then the dock's log
+    # (from the first lot received, before the window) and a certificate per
+    # lot but the one that never arrived.
+    receiving = len(list((out / "receiving").glob("receiving_*.csv")))
+    certificates = len(list((out / "certificates" / "inbound").glob("*/*.pdf")))
+    assert certificates > 0 and receiving > 3
+    files = len(planned)
+    assert files == 24 + receiving + certificates
     where = f"Uploaded to s3://{BUCKET}/ (ingest_date=2026-08-03):"
     assert printed == [
         f"{where} {files} new or changed, 0 unchanged, 0 deleted",

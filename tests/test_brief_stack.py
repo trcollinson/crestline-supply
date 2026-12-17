@@ -78,6 +78,16 @@ def test_a_test_schedule_replaces_it():
     assert schedule["Properties"]["ScheduleExpressionTimezone"] == "America/Denver"
 
 
+def test_paused_it_never_fires_and_unpaused_it_is_unchanged(template):
+    """M6 pauses the brief while its own backfill is loaded under it."""
+    (paused,) = (
+        synth(briefPaused="true").find_resources("AWS::Scheduler::Schedule").values()
+    )
+    (running,) = template.find_resources("AWS::Scheduler::Schedule").values()
+    assert paused["Properties"]["State"] == "DISABLED"
+    assert running["Properties"].get("State", "ENABLED") == "ENABLED"
+
+
 def test_the_function_carries_the_clock_and_the_model(template):
     env = function(template)["Properties"]["Environment"]["Variables"]
     assert env["CRESTLINE_BRIEF_CLOCK_START"] == "2026-08-12"

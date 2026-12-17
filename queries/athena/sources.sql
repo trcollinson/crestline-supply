@@ -35,6 +35,23 @@ select * from crestline_curated.erp_job_costs;
 create or replace view erp_labor_details as
 select * from crestline_curated.erp_labor_details;
 
+-- What the trace reads (M6): customers and orders, each job's material, the
+-- lots the dock received, and which lots each job was cut from.
+create or replace view erp_customers as
+select * from crestline_curated.erp_customers;
+
+create or replace view erp_sales_orders as
+select * from crestline_curated.erp_sales_orders;
+
+create or replace view erp_job_materials as
+select * from crestline_curated.erp_job_materials;
+
+create or replace view erp_material_lots as
+select * from crestline_curated.erp_material_lots;
+
+create or replace view erp_job_material_lots as
+select * from crestline_curated.erp_job_material_lots;
+
 
 -- MES: the nightly labor files. Timestamps are plant local time with no
 -- UTC offset, exactly as the MES writes them, and named _local to say so.

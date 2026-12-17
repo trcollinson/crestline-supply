@@ -30,6 +30,8 @@ TABLES = {
     "truth_cycles",
     "truth_labor",
     "truth_costs",
+    "truth_lots",
+    "truth_material_consumption",
 }
 
 

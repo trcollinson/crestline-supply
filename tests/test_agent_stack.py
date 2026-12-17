@@ -158,10 +158,40 @@ def test_the_gateway_may_invoke_the_tool_lambdas_and_ask_the_engine(template):
     }
 
 
-def test_the_cmms_is_a_stub_and_says_so(template):
-    (table,) = template.find_resources("AWS::DynamoDB::Table").values()
-    assert table["Properties"]["TableName"] == "crestline-cmms-stub"
-    assert table["DeletionPolicy"] == "Delete"
+def test_the_cmms_and_the_hold_queue_are_stubs_and_say_so(template):
+    tables = template.find_resources("AWS::DynamoDB::Table").values()
+    assert sorted(t["Properties"]["TableName"] for t in tables) == [
+        "crestline-cmms-stub",
+        "crestline-holds-stub",  # M6
+    ]
+    assert {t["DeletionPolicy"] for t in tables} == {"Delete"}
+
+
+def test_place_hold_takes_a_list_of_job_numbers(template):
+    """The gateway's schema for an array names its items' type (M6)."""
+    targets = template.find_resources("AWS::BedrockAgentCore::GatewayTarget").values()
+    (hold,) = [
+        tool
+        for t in targets
+        for tool in t["Properties"]["TargetConfiguration"]["Mcp"]["Lambda"][
+            "ToolSchema"
+        ]["InlinePayload"]
+        if tool["Name"] == "place_hold"
+    ]
+    jobs = hold["InputSchema"]["Properties"]["job_nums"]
+    assert (jobs["Type"], jobs["Items"]) == ("array", {"Type": "string"})
+    assert hold["InputSchema"]["Required"] == ["job_nums", "reason", "summary"]
+
+
+def test_the_hold_lambda_may_only_put_into_its_table(template):
+    statements = [
+        s
+        for p in template.find_resources("AWS::IAM::Policy").values()
+        for s in p["Properties"]["PolicyDocument"]["Statement"]
+        if "dynamodb:PutItem" in str(s["Action"])
+    ]
+    assert len(statements) == 2  # the CMMS's and the hold queue's, one table each
+    assert all(s["Action"] == "dynamodb:PutItem" for s in statements)
 
 
 def test_traces_go_to_xray_and_application_logs_to_cloudwatch(template):

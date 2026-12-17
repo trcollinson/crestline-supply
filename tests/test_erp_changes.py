@@ -110,10 +110,18 @@ def test_as_of_equals_an_extract_taken_then(
         extracted = keyed(build_erp_changes(mess, extracted_at=at).as_of())
         assert replayed == extracted, at
 
-    # Before the first order was entered there was only master data.
-    tables = changes.as_of(min(entries.values()) - ONE_SECOND)
+    # Before the first order was entered there was only master data, and the
+    # lots in the rack when the window opened, received in the days before.
+    first_entry = min(entries.values())
+    tables = changes.as_of(first_entry - ONE_SECOND)
     assert all(tables[entity] for entity in MASTER_DATA)
-    assert not any(rows for entity, rows in tables.items() if entity not in MASTER_DATA)
+    assert tables["MaterialLots"]
+    assert all(
+        datetime.fromisoformat(lot["ReceivedAt"]) < first_entry
+        for lot in tables["MaterialLots"]
+    )
+    already = {*MASTER_DATA, "MaterialLots"}
+    assert not any(rows for entity, rows in tables.items() if entity not in already)
 
 
 def test_a_job_is_created_at_order_entry_and_released_later(erp_changes):
@@ -169,12 +177,16 @@ def test_a_batch_changes_only_what_it_posted_labor_to(erp_changes, batches):
         labor = [c.row for c in changes if c.entity == "LaborDetails"]
         touched_jobs = {row["JobNum"] for row in labor}
         touched_ops = {(row["JobNum"], row["OprSeq"]) for row in labor}
-        assert {c.entity for c in changes} == {
+        # A batch that posts a laser operation complete also posts the lots
+        # off that job's traveler.
+        assert {c.entity for c in changes} - {"JobMaterialLots"} == {
             "LaborDetails",
             "JobOperations",
             "Jobs",
             "JobCosts",
         }
+        lot_jobs = {c.row["JobNum"] for c in changes if c.entity == "JobMaterialLots"}
+        assert lot_jobs <= touched_jobs
         assert {c.row["JobNum"] for c in changes if c.entity == "Jobs"} == touched_jobs
         assert {
             c.row["JobNum"] for c in changes if c.entity == "JobCosts"

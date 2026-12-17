@@ -156,6 +156,21 @@ def test_the_log_rebuilds_the_conversation_exactly(tmp_path):
     assert head["inference"] == loop.INFERENCE
 
 
+def test_redacted_reasoning_survives_the_log_byte_for_byte(tmp_path):
+    """Ergo 1.0 (M6) sends its reasoning as redacted bytes, which must go back
+    to the model as they came; the log keeps them as base64."""
+    secret = bytes(range(256)) * 3
+    model = ScriptedModel(
+        [{"reasoningContent": {"redactedContent": secret}}, use(1, READ, days=7)],
+        [{"text": "Done."}],
+    )
+    session = loop.run("q", FakeGateway(), model, loop.MODELS["ergo"], tmp_path)
+    _, _, messages = loop.transcript(session.log)
+    assert messages[1]["content"][0]["reasoningContent"]["redactedContent"] == secret
+    assert model.requests[-1]["messages"] == messages[:-1]
+    assert "bytes_b64" in session.log.read_text()
+
+
 def test_log_names_are_unique_within_a_second(tmp_path):
     first = loop.run(
         "q",

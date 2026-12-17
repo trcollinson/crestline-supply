@@ -75,6 +75,7 @@ class BriefStack(cdk.Stack):
         curated_bucket: s3.IBucket,
         email: str | None = None,
         schedule: str | None = None,
+        paused: bool = False,
         clock_start: str | None = None,
         clock_anchor: str | None = None,
         last_morning: str = "2026-10-01",
@@ -154,6 +155,7 @@ class BriefStack(cdk.Stack):
             self,
             "Schedule",
             description="Write the Crestline morning brief before first shift",
+            enabled=not paused,  # -c briefPaused=true: kept, but never fires
             schedule=(
                 scheduler.ScheduleExpression.expression(schedule, denver)
                 if schedule

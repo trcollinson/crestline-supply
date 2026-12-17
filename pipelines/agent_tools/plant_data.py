@@ -49,6 +49,22 @@ def answer(name: str, arguments: dict, run) -> dict:
         return _rows(
             run("job_margin", [first.isoformat(), last.isoformat()]), first, last
         )
+    if name == "trace_lot":
+        lot = tools.lot(arguments)
+        rows = run("trace_lot", [lot])
+        siblings = [r["sibling_lot_num"] for r in run("lot_siblings", [lot])]
+        return {
+            "lot_num": lot,
+            "sibling_lots": siblings,
+            "jobs": len({r["job_num"] for r in rows}),
+            "rows": rows[:MAX_ROWS],
+            "truncated": len(rows) > MAX_ROWS,
+        }
+    if name == "trace_part":
+        customer, part = tools.customer_part(arguments)
+        first, last = tools.due_dates(arguments)
+        rows = run("trace_part", [customer, part, first.isoformat(), last.isoformat()])
+        return {"rows": rows[:MAX_ROWS], "truncated": len(rows) > MAX_ROWS}
     if name in {"downtime_events", "machine_downtime", "cycles_by_day", "scrap_by_day"}:
         machine = tools.machine(arguments)
         first, last = tools.window(arguments, last_day)

@@ -24,6 +24,7 @@ the conversation exactly (`transcript`) and to score it later:
   the policy engine decided about each call, from the gateway's logs
 """
 
+import base64
 import json
 import time
 from collections.abc import Callable, Sequence
@@ -38,10 +39,13 @@ from crestline_agent.decisions import decisions
 from crestline_agent.gateway import Gateway, stack_outputs
 
 # The two models M4 measures (spec §9). Claude 5 models return
-# AccessDenied on this account, so these are the pair.
+# AccessDenied on this account, so these are the pair. M6 adds Amazon's
+# Ergo 1.0, which takes no temperature (the loop sets none) and sends its
+# reasoning back as redacted bytes that must be returned as they came.
 MODELS = {
     "sonnet": "us.anthropic.claude-sonnet-4-6",
     "nova": "us.amazon.nova-2-lite-v1:0",
+    "ergo": "us.amazon.ergo-1.0",
 }
 MAX_TURNS = 12
 INFERENCE = {"maxTokens": 4096}
@@ -61,7 +65,7 @@ def system_prompt(today: date = TODAY) -> str:
 
 
 def model_id(name: str) -> str:
-    """`sonnet` or `nova`, or a model ID as is."""
+    """`sonnet`, `nova`, or `ergo`, or a model ID as is."""
     return MODELS.get(name, name)
 
 
@@ -101,7 +105,7 @@ class SessionLog:
     def write(self, kind: str, **record) -> None:
         stamped = {"type": kind, "at": _now(), **record}
         with self.path.open("a", encoding="utf-8") as out:
-            out.write(json.dumps(stamped, ensure_ascii=False) + "\n")
+            out.write(json.dumps(stamped, ensure_ascii=False, default=_bytes) + "\n")
 
 
 def tool_specs(tools: list[dict]) -> list[dict]:
@@ -324,7 +328,11 @@ def record_decisions(log: Path, wait_s: float = 300) -> dict:
 
 
 def read(log: Path) -> list[dict]:
-    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    """The log's records, bytes (a model's redacted reasoning) as bytes again."""
+    return [
+        json.loads(line, object_hook=_unbytes)
+        for line in log.read_text(encoding="utf-8").splitlines()
+    ]
 
 
 def transcript(log: Path) -> tuple[list[dict], dict | None, list[dict]]:
@@ -351,6 +359,19 @@ def transcript(log: Path) -> tuple[list[dict], dict | None, list[dict]]:
 
 
 # --- Helpers --------------------------------------------------------------------
+
+
+def _bytes(value):
+    """JSON has no bytes: Ergo's redacted reasoning goes in the log as base64."""
+    if isinstance(value, bytes):
+        return {"bytes_b64": base64.b64encode(value).decode("ascii")}
+    raise TypeError(f"{type(value).__name__} is not JSON serializable")
+
+
+def _unbytes(record: dict):
+    if record.keys() == {"bytes_b64"}:
+        return base64.b64decode(record["bytes_b64"])
+    return record
 
 
 def _now() -> str:

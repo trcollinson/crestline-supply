@@ -113,6 +113,97 @@ def _parser() -> argparse.ArgumentParser:
     )
     query_command.set_defaults(run=_query)
 
+    trace_command = commands.add_parser(
+        "trace",
+        help="trace a lot of steel forward, or a customer's part back to its lots",
+        description=(
+            "Run queries/genealogy.sql. Forward (--lot): every job, part, order, "
+            "and customer the lot went into, and what the ERP alone would have "
+            "suggested. Backward (--customer and --part, due dates optional): "
+            "the jobs, the lots each was cut from, their heats and suppliers, "
+            "and sibling lots."
+        ),
+    )
+    trace_command.add_argument("--lot", help="a lot tag, e.g. LOT-CRS-14-47118")
+    trace_command.add_argument("--customer", help="a customer code, e.g. ALP")
+    trace_command.add_argument("--part", help="a part number, e.g. BRK-1042")
+    trace_command.add_argument(
+        "--from", dest="from_date", type=date.fromisoformat, help="earliest due date"
+    )
+    trace_command.add_argument(
+        "--to", dest="to_date", type=date.fromisoformat, help="latest due date"
+    )
+    trace_command.add_argument(
+        "--out",
+        type=Path,
+        default=Path("out-m6"),
+        help="backfill output (default: out-m6)",
+    )
+    trace_command.add_argument(
+        "--engine",
+        choices=["duckdb", "athena"],
+        default="duckdb",
+        help="duckdb reads OUT; athena the curated tables (run `crestline athena setup` first)",
+    )
+    trace_command.set_defaults(run=_trace)
+
+    certs = commands.add_parser(
+        "certs", help="supplier certificates: read by a model, checked (M6)"
+    )
+    certs_commands = certs.add_subparsers(
+        title="commands", metavar="COMMAND", required=True
+    )
+    certs_extract = certs_commands.add_parser(
+        "extract",
+        help="read each certificate with a model on Bedrock (AWS: pennies; ask first)",
+        description=(
+            "One Converse call per certificate in OUT/certificates/inbound/, "
+            "temperature 0, a forced tool for the fields; readings to "
+            "OUT/certificates/extracted/<model>-<mode>/, logs to "
+            "OUT/certificates/logs/. Resumes: a certificate already read in "
+            "that run is skipped."
+        ),
+    )
+    certs_extract.add_argument("--out", type=Path, default=Path("out-m6"))
+    certs_extract.add_argument("--model", default="sonnet")
+    certs_extract.add_argument(
+        "--mode",
+        choices=["image", "document"],
+        default="image",
+        help="image: each page as a picture; document: the PDF as a document block",
+    )
+    certs_extract.add_argument(
+        "--only",
+        nargs="+",
+        help="files under inbound/, e.g. pinyon-metals/PO071948_certs.pdf",
+    )
+    certs_extract.set_defaults(run=_certs_extract)
+    certs_check = certs_commands.add_parser(
+        "check",
+        help="hold each reading to the receiving log, the ERP's lots, and the limits (local)",
+    )
+    certs_check.add_argument("--out", type=Path, default=Path("out-m6"))
+    certs_check.add_argument(
+        "--run", dest="run_name", default="sonnet-image", help="<model>-<mode>"
+    )
+    certs_check.add_argument("--csv", type=Path, help="also write the findings here")
+    certs_check.set_defaults(run=_certs_check)
+
+    holds_command = commands.add_parser(
+        "holds", help="the agent's proposed holds, as an approver sees them (M6)"
+    )
+    holds_commands = holds_command.add_subparsers(
+        title="commands", metavar="COMMAND", required=True
+    )
+    holds_list = holds_commands.add_parser(
+        "list",
+        help="each hold: the agent's summary beside the call it made (AWS, read-only)",
+    )
+    holds_list.add_argument(
+        "--all", action="store_true", help="every hold, not only those pending"
+    )
+    holds_list.set_defaults(run=_holds_list)
+
     up = commands.add_parser(
         "up",
         help="deploy the whole platform in one region (M5)",
@@ -456,7 +547,7 @@ def _parser() -> argparse.ArgumentParser:
     asking.add_argument(
         "--model",
         default="sonnet",
-        help="sonnet, nova, or a model ID (default: sonnet)",
+        help="sonnet, nova, ergo, or a model ID (default: sonnet)",
     )
     demo.add_argument(
         "--model",
@@ -527,6 +618,76 @@ def _query(args: argparse.Namespace) -> None:
     )
 
 
+def _trace(args: argparse.Namespace) -> None:
+    from crestline import trace
+
+    try:
+        ask = trace.Ask(
+            args.lot, args.customer, args.part, args.from_date, args.to_date
+        )
+    except ValueError as error:
+        raise SystemExit(f"crestline trace: {error}") from None
+    if args.engine == "duckdb":
+        found = trace.on_duckdb(args.out, ask)
+    else:
+        found = trace.on_athena(Athena.from_stack(), ask)
+    with pl.Config(tbl_rows=-1, tbl_cols=-1, tbl_width_chars=200):
+        print(found.rows)
+    print("\n".join(trace.summary(found)))
+
+
+def _certs_extract(args: argparse.Namespace) -> None:
+    from crestline.certs import extract
+
+    run, readings = extract.extract_all(
+        extract.bedrock_client(), args.out, args.model, args.mode, args.only
+    )
+    failed = [r for r in readings if r.fields is None]
+    tokens_in = sum(r.usage.get("inputTokens", 0) for r in readings)
+    tokens_out = sum(r.usage.get("outputTokens", 0) for r in readings)
+    print(
+        f"{len(readings)} certificates read into {run} ({len(failed)} failed); "
+        f"{tokens_in:,} tokens in, {tokens_out:,} out"
+    )
+    for r in failed:
+        print(f"  {r.file}: {r.error}")
+
+
+def _certs_check(args: argparse.Namespace) -> None:
+    from crestline.certs import check
+    from crestline.reference.grades import load_grades
+
+    run = args.out / "certificates" / "extracted" / args.run_name
+    readings = check.read_extractions(run)
+    findings = check.findings_frame(
+        check.check(
+            readings,
+            check.read_receiving(args.out),
+            check.read_erp_lots(args.out),
+            load_grades(),
+        )
+    )
+    with pl.Config(tbl_rows=-1, tbl_cols=-1, tbl_width_chars=200, fmt_str_lengths=60):
+        print(findings)
+    print(
+        f"{len(readings)} certificates read, "
+        + ", ".join(
+            f"{k}: {n}" for k, n in findings["kind"].value_counts(sort=True).iter_rows()
+        )
+    )
+    if args.csv:
+        findings.write_csv(args.csv)
+
+
+def _holds_list(args: argparse.Namespace) -> None:
+    from crestline import holds
+
+    found = holds.holds(status=None if args.all else "pending")
+    for item in found:
+        print(holds.approval_record(item) + "\n")
+    print(f"{len(found)} {'holds' if args.all else 'pending holds'}")
+
+
 def _up(args: argparse.Namespace) -> None:
     from crestline import up
 
@@ -558,7 +719,7 @@ def _athena_setup(args: argparse.Namespace) -> None:
     athena = Athena.from_stack()
     scanned = athena.setup()
     print(
-        f"Created the raw tables, source views, machine views, and the margin, downtime, and scrap views in {athena.database} "
+        f"Created the raw tables, source views, machine views, and the margin, downtime, scrap, and genealogy views in {athena.database} "
         f"(workgroup {athena.workgroup}): {_megabytes(scanned)} scanned"
     )
     if athena.brief_database is None:

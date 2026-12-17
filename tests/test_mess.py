@@ -94,6 +94,16 @@ def test_level_zero_is_a_clean_plant():
     assert (erp_mess.lastmodified_skips, erp_mess.soft_delete_rate) == ([], 0)
     assert (erp_mess.job_split_rate, erp_mess.labor_rounding_hours) == (0, 0)
     assert erp_mess.labor_post_time is None
+    assert (mess.receiving.heat_typos, mess.certificates.missing) == (0, 0)
+
+
+def test_the_paperworks_messes_are_counts_by_level():
+    counts = {
+        level: (m.receiving.heat_typos, m.certificates.missing)
+        for level in (0, 1, 2, 3)
+        for m in [MessConfig(mess_level=level)]
+    }
+    assert counts == {0: (0, 0), 1: (1, 1), 2: (1, 1), 3: (2, 2)}
 
 
 def test_level_one_halves_the_rates_and_level_three_doubles_them():

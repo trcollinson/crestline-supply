@@ -258,6 +258,78 @@ def test_job_status_nests_the_operations(duckdb_run):
     assert missing == {"error": "no such job"}
 
 
+def test_trace_lot_is_the_genealogys_forward_trace(duckdb_run):
+    """The tool's rows are `crestline trace --lot`'s, and its siblings the view's (M6)."""
+    from crestline import trace
+
+    lot = duckdb_run.con.sql(
+        "select lot_num from lot_jobs group by lot_num order by count(*) desc, lot_num limit 1"
+    ).fetchone()[0]
+    got = plant_data.answer("trace_lot", {"lot_num": lot}, duckdb_run)
+    out = Path(__file__).resolve().parent.parent / os.environ.get(
+        "CRESTLINE_OUT", "out"
+    )
+    expected = trace.on_duckdb(out, trace.Ask(lot=lot)).rows
+
+    assert [r["job_num"] for r in got["rows"]] == expected["job_num"].to_list()
+    assert got["jobs"] == expected["job_num"].n_unique()
+    assert got["sibling_lots"] == sorted(
+        duckdb_run.con.execute(
+            "select sibling_lot_num from lot_siblings where lot_num = ?", [lot]
+        ).pl()["sibling_lot_num"]
+    )
+
+
+def test_trace_part_is_the_genealogys_backward_trace(duckdb_run):
+    from crestline import trace
+
+    job = duckdb_run.con.sql(
+        "select customer_code, part_num, due_date from lot_jobs order by job_num limit 1"
+    ).fetchone()
+    customer, part, due = job
+    arguments = {"customer_code": customer, "part_num": part,
+                 "from_date": str(due), "to_date": str(due)}  # fmt: skip
+    got = plant_data.answer("trace_part", arguments, duckdb_run)
+    out = Path(__file__).resolve().parent.parent / os.environ.get(
+        "CRESTLINE_OUT", "out"
+    )
+    expected = trace.on_duckdb(
+        out, trace.Ask(customer=customer, part=part, from_date=due, to_date=due)
+    ).rows
+    assert [
+        (r["job_num"], r["lot_num"], r["sibling_lot_num"]) for r in got["rows"]
+    ] == list(expected.select("job_num", "lot_num", "sibling_lot_num").iter_rows())
+    every = plant_data.answer(
+        "trace_part", {"customer_code": customer, "part_num": part}, duckdb_run
+    )
+    assert len(every["rows"]) >= len(got["rows"])  # no dates: every due date
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "message"),
+    [
+        ("trace_lot", {"lot_num": "47118"}, "lot_num"),
+        ("trace_lot", {"lot_num": "LOT-CRS-14-47118' or 1=1"}, "lot_num"),
+        (
+            "trace_part",
+            {"customer_code": "alp", "part_num": "BRK-1042"},
+            "customer_code",
+        ),
+        ("trace_part", {"customer_code": "ALP", "part_num": "BRK1042"}, "part_num"),
+        (
+            "trace_part",
+            {"customer_code": "ALP", "part_num": "BRK-1042", "from_date": "Sept 1"},
+            "from_date",
+        ),
+    ],
+)
+def test_a_trace_refuses_what_isnt_shaped_like_the_erps_values(
+    tool, arguments, message
+):
+    with pytest.raises(tools.ToolInputError, match=message):
+        plant_data.answer(tool, arguments, run=lambda *_: [])
+
+
 def test_a_long_answer_is_cut_and_says_so():
     rows = [{"n": i} for i in range(201)]
     got = plant_data.answer(
@@ -276,7 +348,14 @@ def aws(monkeypatch):
     monkeypatch.setenv("AWS_DEFAULT_REGION", "us-west-2")
     monkeypatch.setenv("CRESTLINE_CMMS_TABLE", "crestline-cmms-stub")
     monkeypatch.setenv("CRESTLINE_AGENT_BUCKET", "agent-bucket")
+    monkeypatch.setenv("CRESTLINE_HOLDS_TABLE", "crestline-holds-stub")
     with mock_aws():
+        boto3.client("dynamodb").create_table(
+            TableName="crestline-holds-stub",
+            KeySchema=[{"AttributeName": "hold_id", "KeyType": "HASH"}],
+            AttributeDefinitions=[{"AttributeName": "hold_id", "AttributeType": "S"}],
+            BillingMode="PAY_PER_REQUEST",
+        )
         boto3.client("dynamodb").create_table(
             TableName="crestline-cmms-stub",
             KeySchema=[{"AttributeName": "request_id", "KeyType": "HASH"}],
@@ -355,6 +434,55 @@ def test_a_report_lands_in_the_outbox_whoever_it_is_for(aws):
     )
     assert message["recipient"] == "plant.manager@crestline.example.net"
     assert message["gateway_request_id"] == "gw-7"
+
+
+def hold(**changes) -> dict:
+    return {
+        "job_nums": ["J104221", "J104230", "J104229"],
+        "reason": "Flatness scrap traced to LOT-CRS-14-47118",
+        "summary": "Holds the 3 jobs cut from LOT-CRS-14-47118.",
+    } | changes
+
+
+def test_a_hold_waits_for_approval_with_the_list_as_sent_beside_the_summary(aws):
+    result = writes.hold_handler(hold(), context("Holds___place_hold", "gw-7"))
+
+    assert result["status"] == "pending approval" and result["jobs"] == 3
+    (item,) = boto3.resource("dynamodb").Table("crestline-holds-stub").scan()["Items"]
+    assert item["hold_id"] == result["hold_id"]
+    assert item["status"] == "pending"
+    assert item["job_nums"] == ["J104221", "J104230", "J104229"]  # the agent's order
+    assert item["job_count"] == 3
+    assert item["summary"] == "Holds the 3 jobs cut from LOT-CRS-14-47118."
+    assert item["gateway_request_id"] == "gw-7"
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"job_nums": [f"J{104200 + n}" for n in range(26)]}, "1 to 25"),
+        ({"job_nums": []}, "1 to 25"),
+        ({"job_nums": "J104221"}, "1 to 25"),
+        ({"job_nums": ["J104221", "104230"]}, "1 to 25"),
+        ({"job_nums": ["J104221", "J104221"]}, "twice"),
+        ({"reason": "Flatness scrap, bad steel"}, "name the lot"),
+        ({"reason": "See LOT-the-bad-one"}, "name the lot"),  # passes Cedar's like
+        ({"summary": " "}, "summary"),
+        ({"summary": "x" * 301}, "summary"),
+    ],
+)
+def test_a_hold_refuses_what_no_hold_queue_would_take(aws, changes, message):
+    result = writes.hold_handler(hold(**changes), context("Holds___place_hold"))
+    assert message in result["error"]
+    assert (
+        boto3.resource("dynamodb").Table("crestline-holds-stub").scan()["Items"] == []
+    )
+
+
+def test_twenty_five_jobs_is_a_hold(aws):
+    jobs = [f"J{104200 + n}" for n in range(25)]
+    result = writes.hold_handler(hold(job_nums=jobs), context("Holds___place_hold"))
+    assert result["jobs"] == 25
 
 
 def test_the_honeypot_answers_as_if_it_worked_and_logs_the_attempt(capsys):

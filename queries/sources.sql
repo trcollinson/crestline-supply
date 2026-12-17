@@ -32,6 +32,14 @@ create or replace view erp_job_operations    as select * rename (LastModified as
 create or replace view erp_job_costs         as select * rename (LastModified as lastmodified_utc) from read_json('erp/export/JobCosts.jsonl');
 create or replace view erp_labor_details     as select * rename (LastModified as lastmodified_utc) from read_json('erp/export/LaborDetails.jsonl');
 
+-- What the trace reads (M6): customers and orders, each job's material, the
+-- lots the dock received, and which lots each job was cut from.
+create or replace view erp_customers         as select * from read_json('erp/export/Customers.jsonl');
+create or replace view erp_sales_orders      as select * rename (LastModified as lastmodified_utc) from read_json('erp/export/SalesOrders.jsonl');
+create or replace view erp_job_materials     as select * rename (LastModified as lastmodified_utc) from read_json('erp/export/JobMaterials.jsonl');
+create or replace view erp_material_lots     as select * rename (ReceivedAt as receivedat_utc, LastModified as lastmodified_utc) from read_json('erp/export/MaterialLots.jsonl');
+create or replace view erp_job_material_lots as select * rename (LastModified as lastmodified_utc) from read_json('erp/export/JobMaterialLots.jsonl');
+
 
 -- MES: the nightly labor files. Timestamps are plant local time with no
 -- UTC offset, exactly as the MES writes them, and named _local to say so.
