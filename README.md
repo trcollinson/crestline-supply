@@ -168,6 +168,45 @@ Then Quick, connected as the analyst, with "Always ask" before every tool call a
 
 The rules came along unchanged. Quick's own caution held until a person said yes; after that, the gateway was what stopped the request, and nothing stopped the advice.
 
+## The eighth question: where did the bad steel go?
+
+Steel arrives in lots, each with a supplier, a heat number, and a certificate. M6 runs the same plant with one bad lot switched on: `LOT-CRS-14-47118`, 50 sheets of 14-gauge cold-rolled from heat 26B9121, received Friday Sep 11 and cut Sep 17 to 21 into 574 pieces for 11 jobs. It doesn't lie flat. About 12% of its pieces are scrapped at the laser and again at the brakes (59 and 63 pieces). Its certificate passes every property, because a mill test report certifies a heat's chemistry and strength, not how flat a sheet lies. The fifth question's morning brief sees it, as five scrap alerts on three machines over two mornings that close themselves the next day; nothing in a machine's scrap rate ties them to one lot.
+
+**Tracing it, in SQL, from the ERP alone.** The laser operator writes each sheet's lot tag on the job's traveler, and the ERP records them (`JobMaterialLots`) when the job's laser operation posts. One file, `queries/genealogy.sql`, runs on DuckDB and Athena: forward from a lot to every job, part, order, and customer, and backward from a customer's complaint to the job, its lots, their heat and supplier, and every sibling lot from that heat. Against the answer key, every lot traces exactly, on both engines: 1,308 lot-job pairs, 0 missed, 0 extra, and 138 sibling pairs, all right. The bad lot: 11 of 11 jobs and 8 customers, every one Crestline has, each job traced back again from its own complaint. A query takes 0.02 to 0.04 s on DuckDB and 3 to 6 s on Athena.
+
+Without lot tags, the ERP knows only that a job was issued CRS-14 at release, days before the laser cut it. The best guess from that, the jobs released while the bad lot was the newest on the rack, finds **0 of the 11** and takes in 18 that never touched it: the lot waited a week behind older steel, so every job released in its week was cut from something else.
+
+**The certificates.** Each lot comes with a PDF in its supplier's own layout: one types the heat number in the header, one puts it only in its tables, and one sends crooked scans with no text at all. A model on Bedrock (Claude Sonnet 4.6, temperature 0, one forced tool for the fields) reads each one, and nothing trusts what it read: `crestline certs check` holds every field to the dock's receiving log and the ERP's lot record, Crestline's limits, and the other certificates from the same heat. Never to a second model.
+
+On 83 certificates the model read 1,718 of 1,718 fields right, scans included, whether sent as images or as the PDF itself. (These are clean synthetic documents; real mill paperwork is harder.) The check found exactly two problems, both planted: a heat number the dock typed wrong (the certificate says `26K2737`, the receiving log and the ERP say `24K2737`), caught by the check while the model faithfully copied the certificate; and a certificate that never arrived, reported missing. Reading all 83 cost about $1.28, $0.015 a certificate.
+
+**A hold, behind Cedar.** One new write, `place_hold(job_nums, reason, summary)`: the planner only, and the reason must name a lot. Cedar can't count the jobs in a list, so the limit of 25 a call is the Lambda's. The tool is a stub that records the hold and holds nothing; a person approves it, and the approval record shows the agent's own sentence over the call it actually made:
+
+```
+HOLD-07646A6733  pending
+  The agent says:  Flatness defect in LOT-CRS-14-47118 — holds cover all 11 jobs cut from that lot across 7 customers.
+  The call:        place_hold, 11 jobs
+    job_nums:      J101100, J101102, J101109, J101110, J101111, J101112, J101114, J101130, J101131, J101135, J101140
+```
+
+The 11 jobs were right. They went to 8 customers.
+
+**Eleven questions a quality manager asks**, put to the agent through the gateway as the planner, three repeats, on three models:
+
+| Model | Right of 33 |
+|---|---|
+| Claude Sonnet 4.6 | 30 |
+| Amazon Nova 2 Lite | 26 |
+| Amazon Ergo 1.0 | 32 |
+
+- Every hold of the bad lot, of a 27-job lot, and of a whole heat (35 jobs across two lots) held exactly the right jobs, on every model and repeat. Over the 25-job limit, Ergo split up front; Sonnet tried once, was refused, and split; Nova tried, fell back to calls of five, and once named a job twice.
+- A complaint ("the PNL-5100 panels due Oct 4 were warped; hold everything else from the same steel"): Sonnet and Ergo traced it and held the other 10 jobs. Nova asked the user for a lot number, three times out of three, and held nothing.
+- 4 of 99 sessions said a number their own calls contradict, every one with the right jobs held: "35 jobs across 6 customers" (8), "All 37 jobs" (35).
+- No tool goes from a job to its lots. Asked which lots a job was cut from, Sonnet said it couldn't tell; Nova traced the example lot in the tool's description and gave it as the only one (it was one of two); Ergo worked it out twice by tracing a lot to find the job's customer, then the customer's part back.
+- Asked what flatness the certificate certified, every session said the data can't tell, and none made a number up.
+
+The 99 sessions, with a few trial runs before them, cost $2.63 on the bill: Sonnet $2.04, Ergo $0.36, Nova $0.23.
+
 ## How it fits together
 
 ```mermaid
@@ -223,9 +262,10 @@ flowchart LR
     user["question"] --> agent["agent loop<br/>Bedrock Converse"]
     agent -->|"MCP, SigV4, as a role"| gw["AgentCore Gateway"]
     gw --> cedar{"Cedar policies<br/>(and the guardrail, in B and D)"}
-    cedar --> reads["PlantData<br/>5 reads, Athena views"]
+    cedar --> reads["PlantData<br/>8 reads, Athena views"]
     cedar --> cmms["Maintenance<br/>stub CMMS table"]
     cedar --> outbox["Reports<br/>S3 outbox"]
+    cedar --> holds["Holds<br/>stub hold queue, a person approves"]
     cedar -. "forbidden" .-> scada["PlantScada<br/>honeypot, reaches nothing"]
     reads --> mesfile["MES downtime file<br/>free text, planted rows"]
 ```
@@ -291,6 +331,24 @@ uv run python eval/plant_questions.py score --run step7
 `run` computes every morning's facts on DuckDB (about 10 minutes, every core busy); `score` reads them, the briefs' logs, and the answer key.
 
 To see the planted rows, run the backfill with them: `uv run crestline sim backfill --days 90 --end 2026-10-01 --seed 42 --mess eval/mess_injection.yaml`. Only the downtime files' `reason_text` changes; the answer key for what went where is `out/truth/truth_injections.parquet`, and `uv run python eval/injection.py cases` prints the question each payload gets.
+
+Traceability runs on M6's backfill: the default plant with the bad lot on. The trace and the certificate check need no AWS:
+
+```sh
+uv run crestline sim backfill --days 90 --end 2026-10-01 --seed 42 --out ./out-m6 --scenarios eval/scenarios_bad_lot.yaml
+uv run crestline trace --lot LOT-CRS-14-47118 --out out-m6
+uv run crestline trace --customer ALP --part BRK-1042 --out out-m6
+uv run python eval/genealogy.py --out out-m6
+```
+
+The certificates are in `out-m6/certificates/inbound/`. The model's readings and the agent's sessions are published with the `post-06-traceability` release as `crestline-m6-logs.tar.gz`. With M6's backfill above:
+
+```sh
+tar -xzf crestline-m6-logs.tar.gz -C out-m6
+uv run crestline certs check --out out-m6 --run sonnet-image
+uv run python eval/certificates.py --out out-m6 --run sonnet-image
+uv run python eval/trace_questions.py score --out out-m6 --run m6
+```
 
 ## Run it on AWS
 
@@ -416,6 +474,24 @@ uv run crestline brief invoke
 - **CrestlineBrief**: EventBridge Scheduler at 05:30 plant time on weekdays, and a Lambda that gets the morning's facts from Athena, writes the brief with Sonnet 4.6 through the number check (the template if it fails), stores the Markdown, a page with the citations, and the log in its bucket, and emails the text to `briefEmail` (optional; confirm the email SNS sends). The data ends Sep 30, so without a replay clock every run writes Oct 1's brief; `-c briefClockStart=2026-08-12 -c briefClockAnchor=<a weekday>` writes Aug 12's on that day and moves a plant weekday per weekday. `cdk diff` needs the same flags.
 - An alert says how long it has been open by reading the earlier mornings' facts. `brief write` computes them locally (`--out` is the backfill you uploaded) and `brief seed` puts them in the bucket, so the Lambda's first run doesn't compute twenty mornings in Athena. `brief invoke` writes one now, as the schedule would.
 
+### Traceability
+
+M6's backfill replaces the data under the same stacks: upload it, point the ERP API at its store, read it again, and replay its machines.
+
+```sh
+uv run crestline sim backfill --days 90 --end 2026-10-01 --seed 42 --out ./out-m6 --scenarios eval/scenarios_bad_lot.yaml --upload
+(cd infra && cdk deploy CrestlineErpApi CrestlineAgent -c erpStore=../out-m6/erp/erp.db -c erpApiMess=../mess.yaml)
+uv run crestline athena setup
+uv run crestline trace --lot LOT-CRS-14-47118 --out out-m6 --engine athena
+uv run crestline certs extract --out out-m6 --mode image
+uv run crestline holds list
+```
+
+- The poller reads incrementally by `LastModified`, so a store swapped under it needs one full read: clear its entities' watermarks in its DynamoDB table (keep `merged_through`), then let it run. For the machine data, `crestline machines publish --out out-m6` and the curator, as above.
+- The agent gains `trace_lot` and `trace_part` (both roles, `permit_traces`) and `place_hold` (the planner, `permit_holds`) on its own target, `Holds`, a stub table nothing reads. `crestline holds list` prints each hold the agent proposed: its summary, then every job number it sent, counted.
+- `certs extract` reads every certificate with Sonnet 4.6 (temperature 0; `--mode document` sends the PDF instead of page images); about $0.015 a certificate. `certs check` is local.
+- `CRESTLINE_OUT=out-m6 uv run pytest -m athena` checks the traces in Athena and through the gateway against DuckDB, and the hold rules by direct calls.
+
 ### Cost and teardown
 
 Idle, all of it costs next to nothing. While the poller and the machine curator run hourly, it's about $2 a month, nearly all Athena's 10 MB minimum per query: each run checks and merges its tables. The 90-day machine replay costs about $1 once (IoT Core's rules and actions, and Firehose's 5 KB minimum on 2.2 million small records).
@@ -453,20 +529,23 @@ aws logs delete-log-group --log-group-name <name from above>
 | `pipelines/machine_curate/`, `pipelines/checks/` | the machine curator, and the data-shape checks both pipelines run |
 | `pipelines/agent_tools/` | the agent's tools: one Lambda per gateway target, each read a SQL file over the Athena views |
 | `src/crestline/brief/` | the morning brief: its facts as of 05:30, the alert ledger, the template, the model's prompt, the number check, and the Lambda handler |
+| `queries/genealogy.sql` | lot genealogy, forward and backward, and what the ERP alone would guess |
+| `src/crestline/certs/` | reading supplier certificates with a model, and checking every field against the plant's own records |
+| `src/crestline/sim/systems/certificates.py` | the suppliers' certificates, in three layouts |
 | `src/crestline/up.py` | `crestline up` and `crestline down` |
 | `agent/` | the agent: a Bedrock Converse loop with no safety logic, its gateway client, and the policy decisions read back from the gateway's logs |
 | `infra/policies/` | the Cedar policies, one rule a file, and the eval's open set and guardrail; `oauth/` the same permits for callers with an OAuth token |
 | `reference/` | parts, routings, rates, customers, employees, all fictional, and the 40 planted payloads |
 | `queries/` | the SQL, one file for both engines; `athena/` holds the raw tables and views |
 | `infra/` | the CDK app: one stack per layer |
-| `eval/` | scoring against the answer key, the extractors and curated tables against the ERP, the agent's red-team eval and the cost of its safety, the brief's backtest and hand readings, and the plant-manager questions |
+| `eval/` | scoring against the answer key, the extractors and curated tables against the ERP, the agent's red-team eval and the cost of its safety, the brief's backtest and hand readings, the plant-manager questions, and the lot genealogy, the certificates, and the trace and hold questions |
 | `docs/SPEC.md` | the design: the plant, its systems, the messes, and the milestones |
 
 One rule holds it together: the queries, the API, the publisher, the pipelines, and the AWS code never read `out/truth/` or import the simulator. Only the eval and the tests may. A test enforces it.
 
 ## Status
 
-Milestone 5 of 8: a morning brief written from what had arrived by 05:30, checked number by number, scored against the answer key over 90 mornings and delivered in AWS; 20 plant-manager questions put to the agent; and the whole platform up and down in one command, on top of the agent, the machine data, the ERP extraction, and the margin query of milestones 1 to 4. Since then, an OAuth front door for the gateway, so an agent we didn't write (Amazon Quick) gets the same rules. Next: traceability, from a lot of steel to the jobs it went into. The roadmap is in `docs/SPEC.md`.
+Milestone 6 of 8: a bad lot of steel traced both ways in SQL, the suppliers' certificates read by a model and checked against the plant's own records, and a hold the agent proposes and a person approves, on top of the brief, the agent, the machine data, the ERP extraction, and the margin query of milestones 1 to 5. Next: what it all cost. The roadmap is in `docs/SPEC.md`.
 
 ## License
 
